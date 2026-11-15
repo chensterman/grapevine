@@ -11,6 +11,7 @@
     "@chensterman/grapevine-adapter-claude-code": "workspace:*",
     "@chensterman/grapevine-adapter-codex": "workspace:*",
     "@chensterman/grapevine-adapter-cursor": "workspace:*",
+    "@chensterman/grapevine-adapter-devin": "workspace:*",
     "@chensterman/grapevine-core": "workspace:*",
     "@chensterman/grapevine-mcp": "workspace:*",
     "@chensterman/grapevine-store-sqlite": "workspace:*"

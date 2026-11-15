@@ -9,7 +9,7 @@ grapevine is path-indexed team memory for coding agents. When you ask your agent
 - **Distilled, not transcripts.** Only redacted summaries are stored. Raw transcripts stay on the author's machine.
 - **Yours.** Local SQLite today; bring your own model for summaries, including local ones.
 
-> Status: early (v0.1). Works locally for one person with Claude Code, Cursor, and Codex. A team shares records through a [sync target](#team-sharing) it plugs in; none ships with grapevine yet. See the [roadmap](#roadmap).
+> Status: early (v0.1). Works locally for one person with Claude Code, Cursor, and Codex. Devin CLI and Desktop support is experimental. A team shares records through a [sync target](#team-sharing) it plugs in; none ships with grapevine yet. See the [roadmap](#roadmap).
 
 ## How it works
 
@@ -57,7 +57,7 @@ The model must cite the transcript turns behind each item. Capture drops items w
 
 Sessions are captured only when you ask. Tell your agent "share this session" (or "record this for the team") and it calls grapevine's `share_session` tool. That call lands in the session's transcript, which is how the hook knows the session is opted in; the MCP server itself stores nothing. You can ask at any point: the summary always covers the whole session, including what came before. Say "stop sharing" and the agent calls `stop_sharing`, which stops capture and deletes the session's record.
 
-Once a session is shared, capture is throttled: the Claude Code and Codex `Stop` and Cursor `stop` hooks fire after every agent turn, so grapevine summarizes right away, then at most every 15 minutes (configurable), and always when the session ends. Each session has one record per repo it changed files in, updated in place. Each file is filed under its own checkout, so a session that runs from a folder holding several clones or worktrees is recorded under the right repos, with repo-relative paths. Files the agent read with its read tool (Claude Code and Cursor) are kept on the record as `readPaths` and count for half a changed file in a lookup. A session that changed nothing gets one record, in the repo it ran in when it read files there and otherwise in the repo it read the most. To capture everything without asking, set `capture.mode` to `always`. To capture a finished session after the fact, run `grapevine capture --transcript <file>`.
+Once a session is shared, capture is throttled: the Claude Code, Codex and Devin `Stop` and Cursor `stop` hooks fire after every agent turn, so grapevine summarizes right away, then at most every 15 minutes (configurable), and always when the session ends. Each session has one record per repo it changed files in, updated in place. Each file is filed under its own checkout, so a session that runs from a folder holding several clones or worktrees is recorded under the right repos, with repo-relative paths. Files the agent read with its read tool (Claude Code, Cursor and Devin) are kept on the record as `readPaths` and count for half a changed file in a lookup. A session that changed nothing gets one record, in the repo it ran in when it read files there and otherwise in the repo it read the most. To capture everything without asking, set `capture.mode` to `always`. To capture a finished session after the fact, run `grapevine capture --transcript <file>`. Devin keeps every session in one database instead of a file each, so name the session: `grapevine capture --agent devin --session <id>`.
 
 ### Team sharing
 
@@ -98,7 +98,7 @@ alias grapevine="bun $PWD/packages/cli/src/main.ts"   # optional, for the comman
 
 Hooks and MCP config point at the absolute path of this checkout, so they keep working without `grapevine` on your `PATH`. npm packages are coming.
 
-`grapevine init` detects Claude Code, Cursor, and Codex and:
+`grapevine init` detects Claude Code, Cursor, Codex, and Devin (CLI and Desktop) and:
 
 - adds `Stop` and `SessionEnd` capture hooks to `~/.claude/settings.json`
 - registers the MCP server with Claude Code (`claude mcp add --scope user grapevine ...`)
@@ -106,6 +106,8 @@ Hooks and MCP config point at the absolute path of this checkout, so they keep w
 - adds `stop` and `sessionEnd` capture hooks to `~/.cursor/hooks.json`
 - adds `Stop` and `SessionEnd` capture hooks to `~/.codex/hooks.json`
 - registers the MCP server with Codex (`codex mcp add grapevine ...`)
+- adds `Stop` and `SessionEnd` capture hooks to `~/.config/devin/config.json`
+- adds the MCP server to `~/.config/devin/mcp_config.json`
 - writes `~/.grapevine/config.json`
 
 Codex runs new hooks only after you trust them, and skips untrusted ones without a warning, so review and trust grapevine's hooks in Codex after `init`.
@@ -195,6 +197,7 @@ Results are ranked by path proximity (same file, then same directory, then nearb
 | [`@chensterman/grapevine-adapter-claude-code`](packages/adapter-claude-code) | Claude Code transcript parser and hook installer |
 | [`@chensterman/grapevine-adapter-cursor`](packages/adapter-cursor) | Cursor transcript parser and hook installer |
 | [`@chensterman/grapevine-adapter-codex`](packages/adapter-codex) | Codex transcript parser and hook installer |
+| [`@chensterman/grapevine-adapter-devin`](packages/adapter-devin) | Devin CLI and Desktop session reader and hook installer |
 | [`@chensterman/grapevine-mcp`](packages/mcp) | MCP server |
 | [`@chensterman/grapevine`](packages/cli) | `grapevine` CLI |
 

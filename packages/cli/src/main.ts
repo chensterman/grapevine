@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import * as claudeCode from "@chensterman/grapevine-adapter-claude-code";
 import * as codex from "@chensterman/grapevine-adapter-codex";
 import * as cursor from "@chensterman/grapevine-adapter-cursor";
+import * as devin from "@chensterman/grapevine-adapter-devin";
 import {
   ALL_REPOS,
   capture,
@@ -55,7 +56,7 @@ import { selfCommand, shellCommand } from "./self.ts";
 const USAGE = `grapevine ${VERSION} — passive, path-indexed team memory for coding agents
 
 Usage:
-  grapevine init [--dry-run] [--claude-code] [--cursor] [--codex]
+  grapevine init [--dry-run] [--claude-code] [--cursor] [--codex] [--devin]
       Install capture hooks and register the MCP server. Detects installed agents by default.
   grapevine uninstall [--dry-run]
       Remove hooks and MCP registration. Keeps your records.
@@ -64,6 +65,7 @@ Usage:
   grapevine recent [--repo <id> | --all-repos] [-n <limit>] [--json]
       List the most recent sessions.
   grapevine capture --transcript <file> [--agent claude-code|cursor|codex] [--cwd <dir>] [--summarizer <provider>] [--json]
+  grapevine capture --agent devin --session <id> [--cwd <dir>] [--summarizer <provider>] [--json]
       Summarize and store one session now, whether or not it was shared in-session.
   grapevine sync [--push] [--pull]
       Send this machine's records to the team's sync target and fetch teammates' records. Both by default.
@@ -71,7 +73,7 @@ Usage:
       Show the capture mode, which summarizer captures will use, and the sync target.
   grapevine key set|remove anthropic|openai
       Save a model API key for grapevine only (read from a hidden prompt or stdin), or remove it.
-  grapevine hook claude-code|cursor|codex
+  grapevine hook claude-code|cursor|codex|devin
       Agent hook entry point. Reads hook JSON on stdin and captures shared sessions in the background.
   grapevine mcp
       Run the MCP server on stdio.
@@ -92,25 +94,39 @@ interface HookInput {
 }
 
 interface Agent {
-  parseTranscript: (jsonl: string, sessionId: string) => Transcript;
+  /** Reads one session from where the agent keeps it: a transcript file, or a store that holds every session. */
+  loadTranscript: (source: string, sessionId: string) => Transcript;
+  /** Where the agent keeps sessions, when that is one place rather than a file per session. */
+  sessionStore?: () => string;
   parseHookInput: (raw: string) => HookInput | null;
   sessionEndEvent: string;
 }
 
+const fromFile =
+  (parse: (jsonl: string, sessionId: string) => Transcript): Agent["loadTranscript"] =>
+  (path, sessionId) =>
+    parse(readFileSync(path, "utf8"), sessionId);
+
 const AGENTS: Record<string, Agent> = {
   [claudeCode.AGENT]: {
-    parseTranscript: claudeCode.parseClaudeTranscript,
+    loadTranscript: fromFile(claudeCode.parseClaudeTranscript),
     parseHookInput: claudeCode.parseHookInput,
     sessionEndEvent: "SessionEnd",
   },
   [cursor.AGENT]: {
-    parseTranscript: cursor.parseCursorTranscript,
+    loadTranscript: fromFile(cursor.parseCursorTranscript),
     parseHookInput: cursor.parseHookInput,
     sessionEndEvent: "sessionEnd",
   },
   [codex.AGENT]: {
-    parseTranscript: codex.parseCodexTranscript,
+    loadTranscript: fromFile(codex.parseCodexTranscript),
     parseHookInput: codex.parseHookInput,
+    sessionEndEvent: "SessionEnd",
+  },
+  [devin.AGENT]: {
+    loadTranscript: devin.loadDevinTranscript,
+    sessionStore: devin.sessionsDbPath,
+    parseHookInput: devin.parseHookInput,
     sessionEndEvent: "SessionEnd",
   },
 };
@@ -235,17 +251,20 @@ async function commandCapture(ctx: Context, args: string[]): Promise<void> {
     args,
     options: {
       transcript: { type: "string" },
+      session: { type: "string" },
       agent: { type: "string", default: claudeCode.AGENT },
       cwd: { type: "string" },
       summarizer: { type: "string" },
       json: { type: "boolean", default: false },
     },
   });
-  if (!values.transcript) throw new Error("capture needs --transcript <file>");
   const agent = agentFor(values.agent);
+  const source = values.transcript ?? agent.sessionStore?.();
+  if (!source) throw new Error("capture needs --transcript <file>");
+  if (agent.sessionStore && !values.session) throw new Error(`capture --agent ${values.agent} needs --session <id>`);
 
-  const transcriptPath = resolve(values.transcript);
-  const transcript = agent.parseTranscript(readFileSync(transcriptPath, "utf8"), basename(transcriptPath, ".jsonl"));
+  const transcriptPath = resolve(source);
+  const transcript = agent.loadTranscript(transcriptPath, values.session ?? basename(transcriptPath, ".jsonl"));
   const summarizer = summarizerFor(ctx, values.summarizer);
   const store = openStore(ctx);
   try {
@@ -294,7 +313,7 @@ async function commandHook(ctx: Context, args: string[]): Promise<void> {
     : {};
 
   // The agent opts a session in or out by calling share_session / stop_sharing; the latest call wins.
-  const { shareRequest, sessionId } = agent.parseTranscript(readFileSync(input.transcript_path, "utf8"), input.session_id);
+  const { shareRequest, sessionId, cwd } = agent.loadTranscript(input.transcript_path, input.session_id);
   if (shareRequest === "stop") {
     if (state.shared !== false) {
       const store = openStore(ctx);
@@ -317,7 +336,17 @@ async function commandHook(ctx: Context, args: string[]): Promise<void> {
   writeFileSync(stateFile, JSON.stringify({ lastCaptureAt: Date.now(), shared: true }));
 
   runInBackground(
-    ["capture", "--agent", agentId!, "--transcript", input.transcript_path, "--cwd", input.cwd ?? process.cwd()],
+    [
+      "capture",
+      "--agent",
+      agentId!,
+      "--transcript",
+      input.transcript_path,
+      "--session",
+      input.session_id,
+      "--cwd",
+      input.cwd ?? cwd ?? process.cwd(),
+    ],
     join(logDir, "capture.log"),
   );
 }
@@ -462,15 +491,17 @@ function agentFlags(args: string[]) {
       "claude-code": { type: "boolean" },
       cursor: { type: "boolean" },
       codex: { type: "boolean" },
+      devin: { type: "boolean" },
     },
   });
-  const explicit = values["claude-code"] !== undefined || values.cursor !== undefined || values.codex !== undefined;
+  const explicit = [values["claude-code"], values.cursor, values.codex, values.devin].some((flag) => flag !== undefined);
   const detected = detectAgents();
   return {
     dryRun: values["dry-run"],
     claudeCode: explicit ? Boolean(values["claude-code"]) : detected.claudeCode,
     cursor: explicit ? Boolean(values.cursor) : detected.cursor,
     codex: explicit ? Boolean(values.codex) : detected.codex,
+    devin: explicit ? Boolean(values.devin) : detected.devin,
   };
 }
 
@@ -482,8 +513,8 @@ function runAgentCli(cli: string, args: string[]): string {
 
 function commandInit(ctx: Context, args: string[]): void {
   const flags = agentFlags(args);
-  if (!flags.claudeCode && !flags.cursor && !flags.codex) {
-    console.log("No supported agents detected. Pass --claude-code, --cursor, or --codex.");
+  if (!flags.claudeCode && !flags.cursor && !flags.codex && !flags.devin) {
+    console.log("No supported agents detected. Pass --claude-code, --cursor, --codex, or --devin.");
   }
   install({
     home: ctx.home,

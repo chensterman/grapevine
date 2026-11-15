@@ -30,6 +30,13 @@
         "@chensterman/grapevine-core": "workspace:*",
       },
     },
+    "packages/adapter-devin": {
+      "name": "@chensterman/grapevine-adapter-devin",
+      "version": "0.1.0",
+      "dependencies": {
+        "@chensterman/grapevine-core": "workspace:*",
+      },
+    },
     "packages/cli": {
       "name": "@chensterman/grapevine",
       "version": "0.1.0",
@@ -40,6 +47,7 @@
         "@chensterman/grapevine-adapter-claude-code": "workspace:*",
         "@chensterman/grapevine-adapter-codex": "workspace:*",
         "@chensterman/grapevine-adapter-cursor": "workspace:*",
+        "@chensterman/grapevine-adapter-devin": "workspace:*",
         "@chensterman/grapevine-core": "workspace:*",
         "@chensterman/grapevine-mcp": "workspace:*",
         "@chensterman/grapevine-store-sqlite": "workspace:*",
@@ -80,6 +88,8 @@
     "@chensterman/grapevine-adapter-codex": ["@chensterman/grapevine-adapter-codex@workspace:packages/adapter-codex"],
 
     "@chensterman/grapevine-adapter-cursor": ["@chensterman/grapevine-adapter-cursor@workspace:packages/adapter-cursor"],
+
+    "@chensterman/grapevine-adapter-devin": ["@chensterman/grapevine-adapter-devin@workspace:packages/adapter-devin"],
 
     "@chensterman/grapevine-core": ["@chensterman/grapevine-core@workspace:packages/core"],
 

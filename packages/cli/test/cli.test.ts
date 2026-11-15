@@ -3,6 +3,7 @@ import type { ContextRecord } from "@chensterman/grapevine-core";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { SESSION_ID as DEVIN_SESSION_ID, writeSessionsDb } from "../../adapter-devin/test/fixture.ts";
 import { multiRepoWorkspace } from "../../core/test/workspace.ts";
 
 const CLI = join(import.meta.dir, "..", "src", "main.ts");
@@ -31,6 +32,8 @@ function sandbox() {
     OPENAI_API_KEY: "",
     GRAPEVINE_ANTHROPIC_API_KEY: "",
     GRAPEVINE_OPENAI_API_KEY: "",
+    XDG_DATA_HOME: "",
+    DEVIN_PROJECT_DIR: "",
     PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
   };
   const run = (args: string[], options: { cwd?: string; stdin?: string } = {}) => {
@@ -276,6 +279,9 @@ describe("grapevine CLI", () => {
     const codexHooksPath = join(home, ".codex", "hooks.json");
     const otherCodexHook = { hooks: { Stop: [{ hooks: [{ type: "command", command: "other-tool turn-end", timeout: 10 }] }] } };
     writeFileSync(codexHooksPath, JSON.stringify(otherCodexHook));
+    mkdirSync(join(home, ".config", "devin"), { recursive: true });
+    const devinConfigPath = join(home, ".config", "devin", "config.json");
+    writeFileSync(devinConfigPath, JSON.stringify({ version: 1 }));
 
     const first = run(["init"]);
     expect(first.code).toBe(0);
@@ -297,16 +303,53 @@ describe("grapevine CLI", () => {
     expect(codexHooks.hooks.SessionEnd[0].hooks[0].command).toContain("hook codex");
     expect(first.stdout).toContain("codex CLI not found; register manually with: codex mcp add grapevine --");
     expect(first.stdout).toContain("trust grapevine's hooks in Codex");
+    const devinConfig = JSON.parse(readFileSync(devinConfigPath, "utf8"));
+    expect(devinConfig.version).toBe(1);
+    expect(devinConfig.hooks.Stop[0].hooks[0].command).toContain("hook devin");
+    expect(devinConfig.hooks.SessionEnd).toHaveLength(1);
+    const devinMcpPath = join(home, ".config", "devin", "mcp_config.json");
+    expect(JSON.parse(readFileSync(devinMcpPath, "utf8")).mcpServers.grapevine.args.at(-1)).toBe("mcp");
 
     const second = run(["init"]).stdout;
     expect(second).toContain("Cursor hooks already installed");
     expect(second).toContain("Codex hooks already installed");
+    expect(second).toContain("Devin MCP server already registered");
+    expect(second).toContain("Devin hooks already installed");
 
     expect(run(["uninstall"]).code).toBe(0);
     expect(JSON.parse(readFileSync(claudeSettings, "utf8"))).toEqual({ model: "opus" });
     expect(JSON.parse(readFileSync(join(home, ".cursor", "mcp.json"), "utf8")).mcpServers).toEqual({});
     expect(JSON.parse(readFileSync(cursorHooksPath, "utf8"))).toEqual({ version: 1, hooks: {} });
     expect(JSON.parse(readFileSync(codexHooksPath, "utf8"))).toEqual(otherCodexHook);
+    expect(JSON.parse(readFileSync(devinConfigPath, "utf8"))).toEqual({ version: 1 });
+    expect(JSON.parse(readFileSync(devinMcpPath, "utf8")).mcpServers).toEqual({});
+  });
+
+  test("devin hook captures a shared Devin session from Devin's session database", async () => {
+    const { home, grapevineHome, run } = sandbox();
+    const { repo } = repoWithTranscript();
+    writeSessionsDb(join(home, ".local", "share", "devin", "cli", "sessions.db"), repo);
+    // Devin's payload names the session only.
+    const stdin = JSON.stringify({ session_id: DEVIN_SESSION_ID, prompt_id: "p1", hook_event_name: "SessionEnd" });
+
+    expect(run(["hook", "devin"], { stdin }).code).toBe(0);
+    await waitForLog(join(grapevineHome, "logs", "capture.log"), "captured");
+    const recent = run(["recent", "--json"], { cwd: repo });
+    expect(recent.stderr).toBe("");
+    const [record] = JSON.parse(recent.stdout) as ContextRecord[];
+    expect(record?.agent).toBe("devin");
+    expect(record?.sessionKey).toBe(`devin:${DEVIN_SESSION_ID}`);
+    expect(record?.paths).toContain("src/webhooks/backoff.ts");
+    expect(record?.task).toStartWith("Fix the webhook retry loop");
+  });
+
+  test("devin hook exits 0 and logs when Devin has no such session", () => {
+    const { home, grapevineHome, run } = sandbox();
+    writeSessionsDb(join(home, ".local", "share", "devin", "cli", "sessions.db"));
+
+    expect(run(["hook", "devin"], { stdin: JSON.stringify({ session_id: "nope", hook_event_name: "Stop" }) }).code).toBe(0);
+    expect(readFileSync(join(grapevineHome, "logs", "hook.log"), "utf8")).toContain('No Devin session "nope"');
+    expect(run(["capture", "--agent", "devin"]).stderr).toContain("needs --session <id>");
   });
 
   test("codex hook captures a shared Codex session", async () => {

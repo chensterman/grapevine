@@ -1,6 +1,7 @@
 import { type ClaudeSettings, installHooks, uninstallHooks } from "@chensterman/grapevine-adapter-claude-code";
 import * as codexHooks from "@chensterman/grapevine-adapter-codex";
 import * as cursorHooks from "@chensterman/grapevine-adapter-cursor";
+import * as devinHooks from "@chensterman/grapevine-adapter-devin";
 import { configPath, DEFAULT_CONFIG } from "@chensterman/grapevine-core";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -20,6 +21,7 @@ export interface InstallOptions {
   claudeCode: boolean;
   cursor: boolean;
   codex: boolean;
+  devin: boolean;
   /** Registers the MCP server with Claude Code. Injected so tests don't shell out. */
   registerClaudeMcp?: (command: string[]) => string;
   /** Registers the MCP server with Codex, which keeps it in TOML config. Injected so tests don't shell out. */
@@ -54,11 +56,21 @@ export function codexHooksPath(): string {
   return join(homedir(), ".codex", "hooks.json");
 }
 
-export function detectAgents(): { claudeCode: boolean; cursor: boolean; codex: boolean } {
+/** Devin CLI and Desktop keep user settings, hooks included, in one file. */
+export function devinConfigPath(): string {
+  return join(homedir(), ".config", "devin", "config.json");
+}
+
+export function devinMcpPath(): string {
+  return join(homedir(), ".config", "devin", "mcp_config.json");
+}
+
+export function detectAgents(): { claudeCode: boolean; cursor: boolean; codex: boolean; devin: boolean } {
   return {
     claudeCode: existsSync(join(homedir(), ".claude")),
     cursor: existsSync(join(homedir(), ".cursor")),
     codex: existsSync(join(homedir(), ".codex")),
+    devin: existsSync(join(homedir(), ".config", "devin")),
   };
 }
 
@@ -116,6 +128,24 @@ export function install(options: InstallOptions): void {
     if (dryRun) log(`would register MCP server with Codex: ${shellCommand(mcpCommand)}`);
     else if (options.registerCodexMcp) log(options.registerCodexMcp(mcpCommand));
   }
+
+  if (options.devin) {
+    const path = devinMcpPath();
+    const settings = readJson<{ mcpServers?: Record<string, unknown> }>(path, {});
+    const [command, ...rest] = options.self;
+    const entry = { command, args: [...rest, "mcp"] };
+    if (JSON.stringify(settings.mcpServers?.grapevine) === JSON.stringify(entry)) {
+      log(`Devin MCP server already registered in ${path}`);
+    } else {
+      write(path, { ...settings, mcpServers: { ...settings.mcpServers, grapevine: entry } }, "grapevine MCP server");
+    }
+
+    const configFile = devinConfigPath();
+    const hookCommand = shellCommand([...options.self, "hook", devinHooks.AGENT]);
+    const result = devinHooks.installHooks(readJson<devinHooks.DevinConfig>(configFile, {}), hookCommand);
+    if (result.changed) write(configFile, result.file, "Stop and SessionEnd capture hooks");
+    else log(`Devin hooks already installed in ${configFile}`);
+  }
 }
 
 export function uninstall(options: Omit<InstallOptions, "self" | "registerClaudeMcp" | "registerCodexMcp"> & {
@@ -159,6 +189,21 @@ export function uninstall(options: Omit<InstallOptions, "self" | "registerClaude
       if (result.changed) write(hooksPath, result.file, "removed grapevine hooks");
     }
     if (!dryRun && options.unregisterCodexMcp) log(options.unregisterCodexMcp());
+  }
+
+  if (options.devin) {
+    const path = devinMcpPath();
+    const settings = readJson<{ mcpServers?: Record<string, unknown> }>(path, {});
+    if (settings.mcpServers?.grapevine) {
+      const { grapevine: _removed, ...mcpServers } = settings.mcpServers;
+      write(path, { ...settings, mcpServers }, "removed grapevine MCP server");
+    }
+
+    const configFile = devinConfigPath();
+    if (existsSync(configFile)) {
+      const result = devinHooks.uninstallHooks(readJson<devinHooks.DevinConfig>(configFile, {}));
+      if (result.changed) write(configFile, result.file, "removed grapevine hooks");
+    }
   }
   log(`left your records and config in ${options.home}`);
 }
