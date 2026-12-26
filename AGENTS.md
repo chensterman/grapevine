@@ -18,5 +18,5 @@
 
 - Stay generic. No company-, team-, or vendor-specific defaults beyond the public model APIs.
 - Hooks must never break an agent session: hook entry points exit 0 and log failures to `$GRAPEVINE_HOME/logs`.
-- Never store raw transcripts. Redact before summarizing and again on the summary.
+- Never store raw transcripts. Redact before summarizing and again on the summary. The one full chat grapevine writes is the redacted copy a person asks for with `grapevine export`; `TranscriptTurn.tool` is unredacted, so only `exportChat` may read it.
 - Tests must not touch the real `~`, call model APIs, or need network access. Use `GRAPEVINE_HOME`, `HOME`, and injected `fetch`.

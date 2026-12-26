@@ -42,6 +42,23 @@ describe("parseClaudeTranscript", () => {
     expect(tools).toContain("result: The file has been updated.");
   });
 
+  test("keeps whole calls and links each output to its call", () => {
+    const input = { file_path: "/work/app/a.ts", content: "x".repeat(500) };
+    const entry = (type: string, block: Record<string, unknown>) =>
+      JSON.stringify({ type, timestamp: "2026-11-01T10:03:00.000Z", message: { role: type, content: [block] } });
+    const { turns } = parseClaudeTranscript(
+      [
+        entry("assistant", { type: "tool_use", id: "t1", name: "Write", input }),
+        entry("user", { type: "tool_result", tool_use_id: "t1", content: "Created." }),
+      ].join("\n"),
+    );
+    const at = "2026-11-01T10:03:00.000Z";
+    expect(turns).toEqual([
+      { role: "tool", text: "Write(/work/app/a.ts)", at, tool: { kind: "call", name: "Write", input } },
+      { role: "tool", text: "result: Created.", at, tool: { kind: "output", name: "Write", output: "Created." } },
+    ]);
+  });
+
   test("detects grapevine share requests", () => {
     expect(transcript.shareRequest).toBe("share");
     expect(parseClaudeTranscript("").shareRequest).toBeUndefined();

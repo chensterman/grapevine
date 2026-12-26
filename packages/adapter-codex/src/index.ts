@@ -40,6 +40,7 @@ interface ResponseItem {
   type?: string;
   role?: string;
   name?: string;
+  call_id?: string;
   content?: ContentBlock[];
   arguments?: string;
   input?: string;
@@ -82,6 +83,7 @@ export function parseCodexTranscript(jsonl: string, fallbackSessionId = "unknown
   let endedAt: string | undefined;
   let shareRequest: ShareRequest | undefined;
   let ranCommands = false;
+  const toolNames = new Map<string, string>();
 
   const notePatch = (text: string) => {
     for (const match of text.matchAll(PATCH_FILE)) {
@@ -92,6 +94,11 @@ export function parseCodexTranscript(jsonl: string, fallbackSessionId = "unknown
   const noteToolName = (name: string, input: Record<string, unknown> = {}) => {
     if (SHELL_TOOLS.has(name)) ranCommands = true;
     shareRequest = shareRequestFromToolCall(name, input) ?? shareRequest;
+  };
+
+  const addCall = (item: ResponseItem, name: string, shown: string, input: unknown, at?: string) => {
+    if (item.call_id) toolNames.set(item.call_id, name);
+    turns.push({ role: "tool", text: `${name}(${truncate(shown, 200)})`, at, tool: { kind: "call", name, input } });
   };
 
   for (const raw of jsonl.split("\n")) {
@@ -112,6 +119,7 @@ export function parseCodexTranscript(jsonl: string, fallbackSessionId = "unknown
       continue;
     }
     if (line.type !== "response_item") continue;
+    const at = line.timestamp;
     if (line.timestamp) {
       startedAt ??= line.timestamp;
       endedAt = line.timestamp;
@@ -121,25 +129,27 @@ export function parseCodexTranscript(jsonl: string, fallbackSessionId = "unknown
       const role = item.role;
       for (const block of item.content ?? []) {
         const text = role === "user" ? userText(block.text ?? "") : (block.text ?? "");
-        if (text.trim()) turns.push({ role, text });
+        if (text.trim()) turns.push({ role, text, at });
       }
     } else if (item.type === "function_call" && item.name) {
       const input = parseArguments(item.arguments);
-      turns.push({ role: "tool", text: `${item.name}(${truncate(item.arguments ?? "", 200)})` });
+      addCall(item, item.name, item.arguments ?? "", Object.keys(input).length ? input : (item.arguments ?? ""), at);
       noteToolName(item.name, input);
       notePatch(item.arguments ?? "");
     } else if (item.type === "custom_tool_call" && item.name) {
       const code = item.input ?? "";
-      turns.push({ role: "tool", text: `${item.name}(${truncate(code, 200)})` });
+      addCall(item, item.name, code, code, at);
       noteToolName(item.name);
       for (const match of code.matchAll(CODE_TOOL_CALL)) noteToolName(match[1] ?? match[2]!);
       notePatch(code);
     } else if (item.type === "local_shell_call") {
       ranCommands = true;
-      turns.push({ role: "tool", text: `shell(${truncate((item.action?.command ?? []).join(" "), 200)})` });
+      const command = (item.action?.command ?? []).join(" ");
+      addCall(item, "shell", command, { command }, at);
     } else if (item.type === "function_call_output" || item.type === "custom_tool_call_output") {
       const text = textOf(item.output);
-      if (text.trim()) turns.push({ role: "tool", text: `result: ${text}` });
+      const name = toolNames.get(item.call_id ?? "");
+      if (text.trim()) turns.push({ role: "tool", text: `result: ${text}`, at, tool: { kind: "output", name, output: text } });
     }
   }
 

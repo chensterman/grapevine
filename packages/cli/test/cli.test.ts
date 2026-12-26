@@ -99,6 +99,43 @@ describe("grapevine CLI", () => {
     expect(run(["nope"]).code).toBe(1);
   });
 
+  test("exports a full, redacted chat for each agent to a private file", () => {
+    const { home, grapevineHome, run } = sandbox();
+    const transcript = join(home, "session.jsonl");
+    const secret = `ghp_${"a1".repeat(20)}`;
+    const leak = { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `Used ${secret}` }] } };
+    writeFileSync(transcript, `${readFileSync(FIXTURE, "utf8").trimEnd()}\n${JSON.stringify(leak)}\n`);
+    writeSessionsDb(join(home, ".local", "share", "devin", "cli", "sessions.db"));
+
+    for (const args of [
+      ["--transcript", transcript],
+      ["--agent", "codex", "--transcript", CODEX_FIXTURE],
+      ["--agent", "cursor", "--transcript", CURSOR_FIXTURE],
+      ["--agent", "devin", "--session", DEVIN_SESSION_ID],
+    ]) {
+      const result = run(["export", ...args]);
+      expect(result.stderr).toBe("");
+      expect(result.code).toBe(0);
+      const path = result.stdout.match(/^Wrote (.+)$/m)?.[1] ?? "";
+      expect(dirname(path)).toBe(join(grapevineHome, "exports"));
+      expect(statSync(path).mode & 0o777).toBe(0o600);
+      const text = readFileSync(path, "utf8");
+      const [header, ...turns] = text.trimEnd().split("\n").map((line) => JSON.parse(line));
+      expect(header.schema).toBe("grapevine.chat/v1");
+      expect(turns[0].kind).toBe("prompt");
+      expect(turns.some((turn: { kind: string }) => turn.kind === "tool_call")).toBe(true);
+      expect(text).not.toContain(secret);
+    }
+    expect(existsSync(join(grapevineHome, "grapevine.db"))).toBe(false);
+  });
+
+  test("export says so when the transcript has no user messages", () => {
+    const { run } = sandbox();
+    const result = run(["export", "--agent", "cursor", "--transcript", CODEX_FIXTURE]);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toContain("pass --agent");
+  });
+
   test("captures a transcript and finds it by path and text", () => {
     const { run } = sandbox();
     const { repo, transcript } = repoWithTranscript();

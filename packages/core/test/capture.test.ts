@@ -22,6 +22,36 @@ function memoryStore(): Store {
   } as unknown as Store;
 }
 
+describe("capture privacy", () => {
+  test("never hands the summarizer a tool call's unredacted detail", async () => {
+    const root = mkdtempSync(join(tmpdir(), "grapevine-capture-"));
+    let seen = "";
+    const summarizer: Summarizer = {
+      ...heuristicSummarizer(),
+      summarize: async (input) => {
+        seen = JSON.stringify(input);
+        return heuristicSummarizer().summarize(input);
+      },
+    };
+    await capture({
+      transcript: {
+        sessionId: "s1",
+        turns: [
+          { role: "user", text: "Set the key" },
+          { role: "tool", text: "Write(.env)", tool: { kind: "call", name: "Write", input: { contents: "plain-tool-detail" } } },
+        ],
+        touchedPaths: [],
+      },
+      agent: "test",
+      store: memoryStore(),
+      summarizer,
+      git: { root, repo: "github.com/acme/app", author: "dev@acme.com", changedPaths: [] },
+    });
+    expect(seen).toContain("Write(.env)");
+    expect(seen).not.toContain("plain-tool-detail");
+  });
+});
+
 describe("capture paths", () => {
   test("attributes only git changes made after the session started", async () => {
     const root = mkdtempSync(join(tmpdir(), "grapevine-capture-"));

@@ -107,10 +107,19 @@ describe("parseDevinSession", () => {
 
   test("keeps every user message when none is marked as typed", () => {
     const result = parseDevinSession({ id: "s" }, chainOf([{ role: "user", content: "Fix the bug." }, { role: "assistant", content: "Fixed." }]));
-    expect(result.turns).toEqual([
+    expect(result.turns).toMatchObject([
       { role: "user", text: "Fix the bug." },
       { role: "assistant", text: "Fixed." },
     ]);
+  });
+
+  test("keeps whole calls and links each output to its call", () => {
+    const { session, nodes } = sessionRows();
+    const { turns } = parseDevinSession(session, nodes);
+    const edit = turns.find((turn) => turn.tool?.kind === "call" && turn.tool.name === "edit");
+    expect(edit?.tool).toMatchObject({ input: { old_string: "delay(1000)", new_string: "delay(backoff(attempt))" } });
+    expect(edit?.at).toStartWith("2026-11-01T18:");
+    expect(turns.map((turn) => turn.tool)).toContainEqual({ kind: "output", name: "exec", output: "3 pass, 0 fail" });
   });
 
   test("reads a message once when the chain repeats it", () => {

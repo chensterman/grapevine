@@ -36,8 +36,11 @@ const DESCRIBE_KEYS = [
 interface ContentBlock {
   type: string;
   text?: string;
+  id?: string;
+  tool_use_id?: string;
   name?: string;
   input?: Record<string, unknown>;
+  content?: unknown;
 }
 
 interface TranscriptLine {
@@ -51,6 +54,12 @@ function describeToolCall(name: string, input: Record<string, unknown>): string 
     if (typeof value === "string") return `${name}(${truncate(value, 200)})`;
   }
   return `${name}(${truncate(JSON.stringify(input), 200)})`;
+}
+
+function toolResultText(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => (block && typeof block === "object" && "text" in block ? String(block.text) : "")).join("\n");
 }
 
 /** Parses Cursor's `<timestamp>Sunday, Nov 8, 2026, 6:59 PM (UTC-8)</timestamp>` into ISO 8601. */
@@ -82,6 +91,7 @@ export function parseCursorTranscript(jsonl: string, sessionId = "unknown"): Tra
   let endedAt: string | undefined;
   let shareRequest: ShareRequest | undefined;
   let ranCommands = false;
+  const toolNames = new Map<string, string>();
 
   for (const raw of jsonl.split("\n")) {
     if (!raw.trim()) continue;
@@ -105,13 +115,14 @@ export function parseCursorTranscript(jsonl: string, sessionId = "unknown"): Tra
             endedAt = at;
           }
           const text = userQuery(block.text);
-          if (text) turns.push({ role, text });
+          if (text) turns.push({ role, text, at });
         } else {
           turns.push({ role, text: block.text });
         }
       } else if (block.type === "tool_use" && block.name) {
         const input = block.input ?? {};
-        turns.push({ role: "tool", text: describeToolCall(block.name, input) });
+        if (block.id) toolNames.set(block.id, block.name);
+        turns.push({ role: "tool", text: describeToolCall(block.name, input), tool: { kind: "call", name: block.name, input } });
         const pathKey = EDIT_TOOLS[block.name];
         const path = pathKey ? input[pathKey] : undefined;
         if (typeof path === "string") touched.add(path);
@@ -120,6 +131,10 @@ export function parseCursorTranscript(jsonl: string, sessionId = "unknown"): Tra
         if (typeof readPath === "string") read.add(readPath);
         if (SHELL_TOOLS.has(block.name)) ranCommands = true;
         shareRequest = shareRequestFromToolCall(block.name, input) ?? shareRequest;
+      } else if (block.type === "tool_result") {
+        const text = toolResultText(block.content);
+        const name = toolNames.get(block.tool_use_id ?? "");
+        if (text.trim()) turns.push({ role: "tool", text: `result: ${text}`, tool: { kind: "output", name, output: text } });
       }
     }
   }

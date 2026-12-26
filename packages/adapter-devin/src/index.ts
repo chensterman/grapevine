@@ -44,6 +44,7 @@ export interface DevinNode {
 }
 
 interface ToolCall {
+  id?: string;
   name?: string;
   /** An object, a JSON string, or raw text for freeform tools such as `apply_patch`. */
   arguments?: unknown;
@@ -54,6 +55,7 @@ interface ChatMessage {
   role?: string;
   content?: string | { text?: string }[] | null;
   tool_calls?: ToolCall[] | null;
+  tool_call_id?: string;
   metadata?: { is_user_input?: boolean } | null;
 }
 
@@ -134,6 +136,7 @@ export function parseDevinSession(session: DevinSession, nodes: DevinNode[]): Tr
   const marksInput = chain.some((node) => messages.get(node.node_id)?.metadata?.is_user_input);
   const turns: TranscriptTurn[] = [];
   const seen = new Set<string>();
+  const toolNames = new Map<string, string>();
   for (const node of chain) {
     const message = messages.get(node.node_id);
     if (!message) continue;
@@ -142,15 +145,21 @@ export function parseDevinSession(session: DevinSession, nodes: DevinNode[]): Tr
       seen.add(message.message_id);
     }
     const text = textOf(message.content);
+    const at = isoTime(node.created_at);
     if (message.role === "user") {
-      if (text.trim() && (!marksInput || message.metadata?.is_user_input)) turns.push({ role: "user", text });
+      if (text.trim() && (!marksInput || message.metadata?.is_user_input)) turns.push({ role: "user", text, at });
     } else if (message.role === "assistant") {
-      if (text.trim()) turns.push({ role: "assistant", text });
+      if (text.trim()) turns.push({ role: "assistant", text, at });
       for (const call of message.tool_calls ?? []) {
-        if (call.name) turns.push({ role: "tool", text: `${call.name}(${truncate(argumentsOf(call.arguments).text, 200)})` });
+        if (!call.name) continue;
+        const { input, text: shown } = argumentsOf(call.arguments);
+        if (call.id) toolNames.set(call.id, call.name);
+        const detail = { kind: "call" as const, name: call.name, input: Object.keys(input).length ? input : shown };
+        turns.push({ role: "tool", text: `${call.name}(${truncate(shown, 200)})`, at, tool: detail });
       }
     } else if (message.role === "tool") {
-      if (text.trim()) turns.push({ role: "tool", text: `result: ${text}` });
+      const name = toolNames.get(message.tool_call_id ?? "");
+      if (text.trim()) turns.push({ role: "tool", text: `result: ${text}`, at, tool: { kind: "output", name, output: text } });
     }
   }
 

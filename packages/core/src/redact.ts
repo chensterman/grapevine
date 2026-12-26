@@ -9,8 +9,10 @@ const NOT_REDACTED = "(?!\\[REDACTED)";
 
 const BUILTIN_RULES: RedactionRule[] = [
   {
+    // The second form is a key whose end was cut off, as in output an agent shortened.
     name: "private-key",
-    pattern: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
+    pattern:
+      /-----BEGIN [A-Z ]*PRIVATE KEY-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----|(?:\s|\\[nr])*[A-Za-z0-9+/=]{40,}[A-Za-z0-9+/=\s\\]*)/g,
   },
   { name: "aws-access-key", pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
   { name: "github-token", pattern: /\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})/g },
@@ -29,9 +31,10 @@ const BUILTIN_RULES: RedactionRule[] = [
   },
   {
     // Dotenv-style `NAME=value` (no spaces) is explicit enough to redact values without digits, like passphrases.
+    // It may follow an escaped line break, since agents store some tool output as JSON strings.
     name: "env-secret",
     pattern: new RegExp(
-      `((?:^|(?<=\\s))[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Z0-9_]*=["']?)${NOT_REDACTED}[^\\s"'\`]{8,}`,
+      `((?:^|(?<=\\s|\\\\[nrt]))[A-Z0-9_]*(?:PASSWORD|PASSWD|SECRET|TOKEN|API_?KEY|ACCESS_?KEY|PRIVATE_?KEY)[A-Z0-9_]*=["']?)${NOT_REDACTED}[^\\s"'\`]{8,}`,
       "gm",
     ),
     keepPrefix: true,
@@ -39,7 +42,7 @@ const BUILTIN_RULES: RedactionRule[] = [
   {
     name: "secret-assignment",
     pattern: new RegExp(
-      `(\\b[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*["']?\\s*[:=]\\s*["']?)${NOT_REDACTED}(?=[^\\s"',;]*\\d)[A-Za-z0-9_\\-+/=.]{6,}`,
+      `(\\b[A-Za-z0-9_.-]*(?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_.-]*\\\\*["']?\\s*[:=]\\s*\\\\*["']?)${NOT_REDACTED}(?=[^\\s"',;]*\\d)[A-Za-z0-9_\\-+/=.]{6,}`,
       "gi",
     ),
     keepPrefix: true,
