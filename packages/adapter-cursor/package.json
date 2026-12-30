@@ -2,6 +2,7 @@
   "name": "@chensterman/grapevine-adapter-cursor",
   "version": "0.1.0",
   "description": "Cursor transcript parsing and hook installation for grapevine.",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "exports": {

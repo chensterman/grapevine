@@ -5,9 +5,31 @@
   "type": "module",
   "license": "MIT",
   "bin": {
-    "grapevine": "./src/main.ts"
+    "grapevine": "./dist/main.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chensterman/grapevine.git",
+    "directory": "packages/cli"
+  },
+  "engines": {
+    "bun": ">=1.2.0"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "bun scripts/build.ts",
+    "prepack": "bun scripts/build.ts"
   },
   "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "zod": "^4.1.0"
+  },
+  "devDependencies": {
     "@chensterman/grapevine-adapter-claude-code": "workspace:*",
     "@chensterman/grapevine-adapter-codex": "workspace:*",
     "@chensterman/grapevine-adapter-cursor": "workspace:*",

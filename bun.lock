@@ -41,9 +41,13 @@
       "name": "@chensterman/grapevine",
       "version": "0.1.0",
       "bin": {
-        "grapevine": "./src/main.ts",
+        "grapevine": "./dist/main.js",
       },
       "dependencies": {
+        "@modelcontextprotocol/sdk": "^1.32.2",
+        "zod": "^4.1.0",
+      },
+      "devDependencies": {
         "@chensterman/grapevine-adapter-claude-code": "workspace:*",
         "@chensterman/grapevine-adapter-codex": "workspace:*",
         "@chensterman/grapevine-adapter-cursor": "workspace:*",

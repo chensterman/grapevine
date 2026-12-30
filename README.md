@@ -64,10 +64,8 @@ Once a session is shared, capture is throttled: the Claude Code, Codex and Devin
 
 Records stay on your machine until you configure a sync target: a shared place that keeps the team's records, such as a server, a git repo, or a document store. A target is a module that implements four operations:
 
-```ts
-import type { CreateSyncTarget } from "@chensterman/grapevine-core";
-
-export const createSyncTarget: CreateSyncTarget = (options) => ({
+```js
+export const createSyncTarget = (options) => ({
   put: async (record) => {},     // store the record under record.id
   remove: async (id) => {},      // remove it; not an error when it is absent
   list: async () => [],          // every record held now, as { id, version }
@@ -75,7 +73,7 @@ export const createSyncTarget: CreateSyncTarget = (options) => ({
 });
 ```
 
-Point `sync.target` in the config at the module and grapevine does the rest:
+The types are `CreateSyncTarget` and `SyncTarget` in [`packages/core/src/sync.ts`](packages/core/src/sync.ts). Point `sync.target` in the config at the module and grapevine does the rest:
 
 - Search and ranking stay on the local store, so a lookup works when the target is down.
 - A capture is written locally and queued. It is pushed only after you approve it: `grapevine review` shows each waiting record exactly as it would be sent and asks. Your yes covers that version. When a later capture changes the record, the new version stays on your machine until you approve it too.
@@ -158,7 +156,17 @@ bun run grapevine init        # installs hooks and registers the MCP server
 alias grapevine="bun $PWD/packages/cli/src/main.ts"   # optional, for the commands below
 ```
 
-Hooks and MCP config point at the absolute path of this checkout, so they keep working without `grapevine` on your `PATH`. npm packages are coming.
+Hooks and MCP config point at the absolute path of this checkout, so they keep working without `grapevine` on your `PATH`.
+
+Grapevine is also one installable package, `@chensterman/grapevine`. It is not on npm yet, so build it from a checkout:
+
+```sh
+(cd packages/cli && bun pm pack --destination /tmp)
+bun add -g /tmp/chensterman-grapevine-0.1.0.tgz
+grapevine init                # points hooks and MCP config at the installed copy
+```
+
+Run `grapevine init` from an installed copy, not through `bunx`, which runs it from a temporary folder.
 
 `grapevine init` detects Claude Code, Cursor, Codex, and Devin (CLI and Desktop) and:
 

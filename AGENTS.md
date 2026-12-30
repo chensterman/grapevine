@@ -13,6 +13,7 @@
 - `packages/store-*`: implementations of `Store`. Ranking lives in core (`rankCandidates`); stores only fetch candidates.
 - `packages/adapter-*`: one per coding agent. Converts the agent's transcript to `Transcript` and installs its hooks. Keep agent-specific formats out of core.
 - `packages/mcp`, `packages/cli`: thin layers over core and a store.
+- `packages/cli` is the only published package. `scripts/build.ts` bundles the other packages into `dist/main.js` when it is packed; a third-party dependency of any package must also be listed in `packages/cli/package.json`.
 
 ## Rules
 

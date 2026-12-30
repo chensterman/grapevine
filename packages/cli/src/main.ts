@@ -64,7 +64,7 @@ import {
 import { runStdioServer } from "@chensterman/grapevine-mcp";
 import { openSqliteStore } from "@chensterman/grapevine-store-sqlite";
 import { detectAgents, install, RULES_SNIPPET, uninstall } from "./install.ts";
-import { selfCommand, shellCommand } from "./self.ts";
+import { isTemporaryInstall, selfCommand, shellCommand } from "./self.ts";
 
 const USAGE = `grapevine ${VERSION} — passive, path-indexed team memory for coding agents
 
@@ -263,7 +263,7 @@ function keySources(ctx: Context): KeySources {
 }
 
 function summarizerStatus(ctx: Context): string {
-  return describeSummarizer(resolveSummarizer(ctx.config.summarizer, keySources(ctx)), ctx.home);
+  return describeSummarizer(resolveSummarizer(ctx.config.summarizer, keySources(ctx)), ctx.home, ownCommand());
 }
 
 function summarizerFor(ctx: Context, override?: string): Summarizer {
@@ -718,6 +718,9 @@ function runAgentCli(cli: string, args: string[]): string {
 
 function commandInit(ctx: Context, args: string[]): void {
   const flags = agentFlags(args);
+  if (isTemporaryInstall(selfCommand())) {
+    throw new Error("this copy is in a temporary folder that will be deleted, and hooks would point at it. Install it first with: bun add -g <package or tarball>");
+  }
   if (!flags.claudeCode && !flags.cursor && !flags.codex && !flags.devin) {
     console.log("No supported agents detected. Pass --claude-code, --cursor, --codex, or --devin.");
   }

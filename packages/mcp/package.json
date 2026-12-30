@@ -2,6 +2,7 @@
   "name": "@chensterman/grapevine-mcp",
   "version": "0.1.0",
   "description": "MCP server that lets coding agents look up teammates' context with grapevine.",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "exports": {
