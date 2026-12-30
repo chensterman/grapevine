@@ -34,13 +34,13 @@ describe("parseCursorTranscript", () => {
     expect(transcript.ranCommands).toBe(true);
   });
 
-  test("collects files that were read and never edited", () => {
-    expect(transcript.readPaths).toEqual([]);
+  test("collects files that were read, edited or not", () => {
+    expect(transcript.readPaths).toEqual(["/work/app/src/webhooks/retry.ts"]);
     const reading = `${fixture}\n${JSON.stringify({
       role: "assistant",
       message: { content: [{ type: "tool_use", name: "Read", input: { path: "/work/app/src/webhooks/queue.ts" } }] },
     })}`;
-    expect(parseCursorTranscript(reading).readPaths).toEqual(["/work/app/src/webhooks/queue.ts"]);
+    expect(parseCursorTranscript(reading).readPaths).toEqual(["/work/app/src/webhooks/retry.ts", "/work/app/src/webhooks/queue.ts"]);
   });
 
   test("turns tool calls into short tool turns", () => {

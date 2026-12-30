@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Store } from "../src/store.ts";
 import {
+  approveRecord,
   lastPulledAt,
   loadSyncTarget,
   parseSharedRecord,
@@ -15,6 +16,7 @@ import {
   queueWrites,
   type SharedRecord,
   type SyncTarget,
+  waitingForApproval,
 } from "../src/sync.ts";
 import type { ContextRecord } from "../src/types.ts";
 
@@ -93,7 +95,11 @@ function machine(target: SyncTarget) {
   const dir = mkdtempSync(join(tmpdir(), "grapevine-sync-"));
   const warnings: string[] = [];
   const options = { target, store: local, dir, onWarning: (message: string) => void warnings.push(message) };
-  return { local, own: queueWrites(local, dir), dir, warnings, options };
+  /** The person says yes to everything that is waiting. */
+  const approveAll = async () => {
+    for (const waiting of await waitingForApproval(local, dir)) approveRecord(dir, waiting);
+  };
+  return { local, own: queueWrites(local, dir), dir, warnings, options, approveAll };
 }
 
 describe("sync", () => {
@@ -103,7 +109,8 @@ describe("sync", () => {
     const ben = machine(team.target);
 
     await ana.own.upsert(record("a", { transcriptRef: "/home/ana/session.jsonl" }));
-    expect(await push(ana.options)).toEqual({ put: 1, removed: 0, failed: 0 });
+    await ana.approveAll();
+    expect(await push(ana.options)).toEqual({ put: 1, removed: 0, failed: 0, waiting: 0 });
     expect(queuedChanges(ana.dir)).toEqual([]);
     expect(team.held.get("a")?.record).not.toHaveProperty("transcriptRef");
 
@@ -117,12 +124,13 @@ describe("sync", () => {
     expect(team.calls).toEqual(["list"]);
 
     await ana.own.upsert(record("a", { task: "Second pass" }));
+    await ana.approveAll();
     await push(ana.options);
     expect(await pull(ben.options)).toEqual({ fetched: 1, removed: 0, failed: 0 });
     expect((await ben.local.get("a"))?.task).toBe("Second pass");
 
     await ana.own.deleteBySession("test:a");
-    expect(await push(ana.options)).toEqual({ put: 0, removed: 1, failed: 0 });
+    expect(await push(ana.options)).toEqual({ put: 0, removed: 1, failed: 0, waiting: 0 });
     expect(await pull(ben.options)).toEqual({ fetched: 0, removed: 1, failed: 0 });
     expect(await ben.local.get("a")).toBeNull();
   });
@@ -131,24 +139,70 @@ describe("sync", () => {
     const team = fakeTarget();
     const ana = machine(team.target);
     await ana.own.upsert(record("a"));
+    await ana.approveAll();
 
     team.setDown(true);
-    expect(await push(ana.options)).toEqual({ put: 0, removed: 0, failed: 1 });
+    expect(await push(ana.options)).toEqual({ put: 0, removed: 0, failed: 1, waiting: 0 });
     expect(queuedChanges(ana.dir)).toMatchObject([{ id: "a", op: "put", attempts: 1, error: "Error: target is down" }]);
     expect(ana.warnings).toEqual(["sync: could not put a: Error: target is down"]);
     await expect(pull(ana.options)).rejects.toThrow("target is down");
     expect(await ana.local.get("a")).not.toBeNull();
 
     team.setDown(false);
-    expect(await push(ana.options)).toEqual({ put: 1, removed: 0, failed: 0 });
+    expect(await push(ana.options)).toEqual({ put: 1, removed: 0, failed: 0, waiting: 0 });
     expect(queuedChanges(ana.dir)).toEqual([]);
     expect(team.held.has("a")).toBe(true);
+  });
+
+  test("sends nothing until the person approves that version of the record", async () => {
+    const team = fakeTarget();
+    const ana = machine(team.target);
+    await ana.own.upsert(record("a", { transcriptRef: "/home/ana/session.jsonl" }));
+    expect(await push(ana.options)).toEqual({ put: 0, removed: 0, failed: 0, waiting: 1 });
+    expect(team.calls).toEqual([]);
+
+    // The record changes between the preview and the yes, so the yes does not cover it.
+    const [shown] = await waitingForApproval(ana.local, ana.dir);
+    expect(shown?.record).toEqual(record("a"));
+    await ana.own.upsert(record("a", { task: "Newer" }));
+    approveRecord(ana.dir, shown!);
+    expect(await push(ana.options)).toMatchObject({ put: 0, waiting: 1 });
+    expect(team.calls).toEqual([]);
+
+    await ana.approveAll();
+    expect(await waitingForApproval(ana.local, ana.dir)).toEqual([]);
+    expect(await push(ana.options)).toMatchObject({ put: 1, waiting: 0 });
+
+    // Capturing again with nothing new to say needs no new yes. Anything else does.
+    await ana.own.upsert(record("a", { task: "Newer", updatedAt: "2026-11-02T00:00:00.000Z" }));
+    expect(await push(ana.options)).toMatchObject({ put: 1, waiting: 0 });
+    expect(team.held.get("a")?.record.updatedAt).toBe("2026-11-02T00:00:00.000Z");
+    await ana.own.upsert(record("a", { task: "Newer", paths: ["src/a.ts", "src/b.ts"] }));
+    expect(await push(ana.options)).toMatchObject({ put: 0, waiting: 1 });
+    expect(team.held.get("a")?.record.paths).toEqual(["src/a.ts"]);
+  });
+
+  test("removes a shared record without asking, even while a newer version waits", async () => {
+    const team = fakeTarget();
+    const ana = machine(team.target);
+    await ana.own.upsert(record("a"));
+    await ana.approveAll();
+    await push(ana.options);
+    await ana.own.upsert(record("a", { task: "Not approved" }));
+    await ana.own.deleteBySession("test:a");
+    expect(await push(ana.options)).toEqual({ put: 0, removed: 1, failed: 0, waiting: 0 });
+    expect(team.held.size).toBe(0);
+
+    // The old yes went with it, so the same record shared again is asked about again.
+    await ana.own.upsert(record("a"));
+    expect(await push(ana.options)).toMatchObject({ put: 0, waiting: 1 });
   });
 
   test("leaves this machine's own records as they are locally", async () => {
     const team = fakeTarget();
     const ana = machine(team.target);
     await ana.own.upsert(record("pushed"));
+    await ana.approveAll();
     await push(ana.options);
     await ana.own.upsert(record("waiting"));
 
@@ -178,7 +232,7 @@ describe("sync", () => {
     await ana.own.delete("never-sent");
     await ana.own.delete("theirs");
     team.calls.length = 0;
-    expect(await push(ana.options)).toEqual({ put: 0, removed: 0, failed: 0 });
+    expect(await push(ana.options)).toEqual({ put: 0, removed: 0, failed: 0, waiting: 0 });
     expect(team.calls).toEqual([]);
     expect(queuedChanges(ana.dir)).toEqual([]);
     expect(team.held.has("theirs")).toBe(true);

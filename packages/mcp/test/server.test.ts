@@ -7,7 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { multiRepoWorkspace } from "../../core/test/workspace.ts";
-import { createGrapevineServer } from "../src/index.ts";
+import { createGrapevineServer, type ServerOptions } from "../src/index.ts";
 
 const cwd = mkdtempSync(join(tmpdir(), "grapevine-mcp-"));
 const repo = `local/${cwd.split("/").pop()}`;
@@ -34,13 +34,13 @@ function record(id: string, overrides: Partial<ContextRecord> = {}): ContextReco
 let store: Store;
 afterEach(() => store?.close());
 
-async function connect(refresh?: () => Promise<void>): Promise<Client> {
+async function connect(refresh?: () => Promise<void>, options: Partial<ServerOptions> = {}): Promise<Client> {
   store = openSqliteStore(":memory:");
   await store.upsert(record("a"));
   await store.upsert(record("b", { author: "pat@acme.com", paths: ["src/webhooks/backoff.ts"] }));
   await store.upsert(record("c", { repo: "github.com/acme/other", task: "Elsewhere" }));
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  await createGrapevineServer({ store, defaultCwd: cwd, summarizerStatus: () => "Summarizer: test", refresh }).connect(
+  await createGrapevineServer({ store, defaultCwd: cwd, summarizerStatus: () => "Summarizer: test", refresh, ...options }).connect(
     serverTransport,
   );
   const client = new Client({ name: "test", version: "0.0.0" });
@@ -75,6 +75,11 @@ describe("grapevine MCP server", () => {
     expect(shared).toContain("Summarizer: test");
     expect(textOf(await client.callTool({ name: "summarizer_setup", arguments: {} }))).toBe("Summarizer: test");
     expect(textOf(await client.callTool({ name: "stop_sharing", arguments: {} }))).toContain("Sharing is off");
+  });
+
+  test("share_session passes on what the user still has to approve", async () => {
+    const client = await connect(undefined, { shareNote: () => "Ask before sending." });
+    expect(textOf(await client.callTool({ name: "share_session", arguments: {} }))).toContain("Ask before sending.");
   });
 
   test("refreshes the store before each lookup, and not for the share tools", async () => {

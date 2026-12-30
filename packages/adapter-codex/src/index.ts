@@ -1,5 +1,8 @@
+import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import {
+  listFolder,
+  newestFile,
   type ShareRequest,
   shareRequestFromToolCall,
   type Transcript,
@@ -164,6 +167,18 @@ export function parseCodexTranscript(jsonl: string, fallbackSessionId = "unknown
     ranCommands,
     shareRequest,
   };
+}
+
+/** Finds a session's rollout, which Codex files by date and can move to its archive. */
+export function findTranscript(sessionId: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  const home = env.CODEX_HOME || join(homedir(), ".codex");
+  return newestFile(
+    ["sessions", "archived_sessions"].flatMap((folder) =>
+      listFolder(join(home, folder), { recursive: true })
+        .filter((path) => path.endsWith(`-${sessionId}.jsonl`))
+        .map((path) => join(home, folder, path)),
+    ),
+  );
 }
 
 export interface CodexHookInput {

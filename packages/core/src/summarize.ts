@@ -1,9 +1,11 @@
 import { z } from "zod";
+import { normalizePath } from "./rank.ts";
 import { type Transcript, truncate } from "./transcript.ts";
 import { RECORD_STATUSES, type RecordStatus } from "./types.ts";
 
 const MAX_ITEMS = 8;
 const MAX_ITEM_CHARS = 400;
+const MAX_TASK_CHARS = 300;
 
 export interface SummaryItem {
   text: string;
@@ -90,12 +92,95 @@ export function parseSummary(raw: string): Summary {
   if (start < 0 || end <= start) throw new Error("Summarizer response did not contain a JSON object");
   const parsed = SummarySchema.parse(JSON.parse(raw.slice(start, end + 1)));
   return {
-    task: truncate(parsed.task.trim(), 300),
+    task: truncate(parsed.task.trim(), MAX_TASK_CHARS),
     decisions: cleanItems(parsed.decisions),
     deadEnds: cleanItems(parsed.deadEnds),
     openQuestions: cleanItems(parsed.openQuestions),
     pending: cleanItems(parsed.pending),
     status: parsed.status,
+  };
+}
+
+const AgentItemSchema = z.union([
+  z.string().min(1).max(MAX_ITEM_CHARS).transform((text) => ({ text, paths: [], turns: [] })),
+  z.strictObject({
+    text: z.string().min(1).max(MAX_ITEM_CHARS),
+    paths: z.array(z.string()).default([]),
+    turns: z.array(z.number().int().positive()).default([]),
+  }),
+]);
+
+const AgentItemsSchema = z.array(AgentItemSchema).max(MAX_ITEMS).default([]);
+
+const AgentSummarySchema = z.strictObject({
+  task: z.string().trim().min(1).max(MAX_TASK_CHARS),
+  decisions: AgentItemsSchema,
+  deadEnds: AgentItemsSchema,
+  openQuestions: AgentItemsSchema,
+  pending: AgentItemsSchema,
+  status: z.enum(RECORD_STATUSES as [RecordStatus, ...RecordStatus[]]).default("in_progress"),
+});
+
+/** The file `--summary` takes, described for the agent that writes it. */
+export const AGENT_SUMMARY_SHAPE = `{
+  "task": "What the session set out to do, in one sentence. Required, at most ${MAX_TASK_CHARS} characters.",
+  "decisions": [{"text": "A choice about the code and why it was made", "paths": ["src/file.ts"], "turns": [12]}],
+  "deadEnds": [{"text": "An approach that was tried and failed, and why"}],
+  "openQuestions": [{"text": "An unresolved problem that will still matter after this work is merged"}],
+  "pending": [{"text": "What the work is waiting on right now, such as a review"}],
+  "status": "${RECORD_STATUSES.join(" | ")}"
+}
+Each list is optional and holds at most ${MAX_ITEMS} items of at most ${MAX_ITEM_CHARS} characters.
+"paths" (optional): changed files the item is about.
+"turns" (optional): the turns that show the item. Turn 1 is the second line of chat.jsonl.`;
+
+/**
+ * Reads a summary written by the person's own coding agent. A model's reply is repaired where it can be,
+ * because asking again costs a call; an agent can fix its file, so anything wrong here is an error.
+ */
+export function parseAgentSummary(json: string): Summary {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch (error) {
+    throw new Error(`The summary is not valid JSON: ${(error as Error).message}`);
+  }
+  const parsed = AgentSummarySchema.safeParse(value);
+  if (!parsed.success) {
+    throw new Error(`The summary does not have the expected shape:\n${z.prettifyError(parsed.error)}\n\nExpected:\n${AGENT_SUMMARY_SHAPE}`);
+  }
+  return parsed.data;
+}
+
+/** Uses a summary the person's own coding agent wrote, so no model is called. */
+export function agentSummarizer(summary: Summary): Summarizer {
+  return {
+    name: "agent",
+    async summarize({ transcript, paths }) {
+      const everyTurn = transcript.turns.map((_, index) => index + 1);
+      // With several checkouts `paths` start with the checkout's folder, which the agent has no reason to know.
+      const resolvePath = (path: string): string => {
+        const normalized = normalizePath(path);
+        if (paths.includes(normalized)) return normalized;
+        const matches = paths.filter((candidate) => candidate.endsWith(`/${normalized}`));
+        return matches.length === 1 ? matches[0]! : path;
+      };
+      // An agent rarely knows turn numbers. An item without them is checked against the whole session.
+      const locate = (items: SummaryItem[]) =>
+        items.map((item) => ({
+          text: item.text,
+          paths: item.paths.map(resolvePath),
+          turns: item.turns.length ? item.turns : everyTurn,
+        }));
+      return {
+        task: summary.task,
+        decisions: locate(summary.decisions),
+        deadEnds: locate(summary.deadEnds),
+        openQuestions: locate(summary.openQuestions),
+        pending: locate(summary.pending),
+        status: summary.status,
+      };
+    },
   };
 }
 

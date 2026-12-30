@@ -1,6 +1,7 @@
 import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import type { ContextRecord } from "@chensterman/grapevine-core";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { SESSION_ID as DEVIN_SESSION_ID, writeSessionsDb } from "../../adapter-devin/test/fixture.ts";
@@ -34,6 +35,8 @@ function sandbox() {
     GRAPEVINE_OPENAI_API_KEY: "",
     XDG_DATA_HOME: "",
     DEVIN_PROJECT_DIR: "",
+    CLAUDE_CONFIG_DIR: "",
+    CODEX_HOME: "",
     PATH: `${dirname(process.execPath)}:/usr/bin:/bin`,
   };
   const run = (args: string[], options: { cwd?: string; stdin?: string } = {}) => {
@@ -61,6 +64,7 @@ function repoWithTranscript(): { repo: string; transcript: string } {
   git("init", "-q", "-b", "main");
   git("config", "user.email", "dev@acme.com");
   git("config", "user.name", "Dev");
+  git("config", "commit.gpgsign", "false");
   git("remote", "add", "origin", "https://github.com/acme/app.git");
   writeFileSync(join(repo, "README.md"), "hi");
   git("add", ".");
@@ -127,6 +131,109 @@ describe("grapevine CLI", () => {
       expect(text).not.toContain(secret);
     }
     expect(existsSync(join(grapevineHome, "grapevine.db"))).toBe(false);
+  });
+
+  test("preview writes a private bundle for each agent, found by session id, and sends nothing", () => {
+    const { home, grapevineHome, run } = sandbox();
+    const { repo, transcript } = repoWithTranscript();
+    const place = (path: string, text: string) => {
+      mkdirSync(dirname(join(home, path)), { recursive: true });
+      writeFileSync(join(home, path), text.replaceAll("/work/app", repo));
+    };
+    place(".claude/projects/-work-app/sess-123.jsonl", readFileSync(transcript, "utf8"));
+    place(".codex/sessions/2026/11/01/rollout-2026-11-01T10-00-00-thread-1.jsonl", readFileSync(CODEX_FIXTURE, "utf8"));
+    place(".cursor/projects/work-app/agent-transcripts/conv-9/conv-9.jsonl", readFileSync(CURSOR_FIXTURE, "utf8"));
+    writeSessionsDb(join(home, ".local", "share", "devin", "cli", "sessions.db"), repo);
+    // A sync target that would leave a mark if anything were pushed.
+    const folder = join(home, "team");
+    writeFileSync(join(home, "target.ts"), FOLDER_TARGET);
+    writeFileSync(join(grapevineHome, "config.json"), JSON.stringify({ sync: { target: join(home, "target.ts"), options: { folder } } }));
+
+    for (const [agent, session] of [
+      ["claude-code", "sess-123"],
+      ["codex", "thread-1"],
+      ["cursor", "conv-9"],
+      ["devin", DEVIN_SESSION_ID],
+    ] as const) {
+      const args = ["preview", "--agent", agent, "--session", session];
+      const result = run([...args, "--json"], { cwd: repo });
+      expect(result.stderr).toBe("");
+      const { dir, manifest, approval } = JSON.parse(result.stdout);
+      expect(dir).toBe(join(grapevineHome, "exports", `${agent}-${session}`));
+      expect(readdirSync(dir).sort()).toEqual(["chat.jsonl", "manifest.json"]);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+      for (const name of readdirSync(dir)) expect(statSync(join(dir, name)).mode & 0o777).toBe(0o600);
+
+      const chat = readFileSync(join(dir, "chat.jsonl"));
+      const written = readFileSync(join(dir, "manifest.json"));
+      expect(JSON.parse(written.toString())).toEqual(manifest);
+      expect(manifest).toMatchObject({ schema: "grapevine.share/v1", agent, sessionKey: `${agent}:${session}` });
+      expect(manifest.chatSha256).toBe(createHash("sha256").update(chat).digest("hex"));
+      expect(approval).toBe(createHash("sha256").update(chat).update(written).digest("hex"));
+      const header = JSON.parse(chat.toString().split("\n")[0]!);
+      expect(manifest).toMatchObject({ counts: header.counts, redactions: header.redactions, startedAt: header.startedAt });
+      expect(manifest.repos).toMatchObject([{ repo: "github.com/acme/app", branch: "leon/eng-42-retry-backoff" }]);
+      expect(manifest.repos[0].paths).toEqual(["src/webhooks/backoff.ts", "src/webhooks/retry.ts"]);
+      expect(manifest.summary.task).toStartWith("Fix the webhook retry loop");
+      expect(manifest.firstPrompt).toStartWith("Fix the webhook retry loop");
+      expect(chat.toString() + written.toString()).not.toContain("sk-ant-");
+
+      const shown = run(args, { cwd: repo }).stdout;
+      expect(shown).toContain("First prompt: Fix the webhook retry loop");
+      expect(shown).toContain(`Bundle: ${dir}`);
+      expect(shown).toContain(`Approval: ${approval}`);
+      expect(shown).toContain("Nothing was sent.");
+    }
+    expect(existsSync(folder)).toBe(false);
+    expect(existsSync(join(grapevineHome, "grapevine.db"))).toBe(false);
+  });
+
+  test("preview refuses an unknown session, a bad summary, and a folder that holds other files", () => {
+    const { home, run } = sandbox();
+    const { repo, transcript } = repoWithTranscript();
+    expect(run(["preview", "--session", "nope"]).stderr).toContain('No claude-code session "nope"');
+    expect(run(["preview", "--session", "../x"]).stderr).toContain('No claude-code session "../x"');
+    expect(run(["preview"]).stderr).toContain("needs --transcript <file> or --session <id>");
+
+    const summary = join(home, "summary.json");
+    writeFileSync(summary, JSON.stringify({ task: "Fix retries", dead_ends: [] }));
+    const bad = run(["preview", "--transcript", transcript, "--summary", summary]);
+    expect(bad.code).toBe(1);
+    expect(bad.stderr).toContain("dead_ends");
+    expect(bad.stderr).toContain('"deadEnds"');
+
+    const mode = statSync(repo).mode;
+    const occupied = run(["preview", "--transcript", transcript, "--out", repo]);
+    expect(occupied.code).toBe(1);
+    expect(occupied.stderr).toContain("already holds other files");
+    expect(statSync(repo).mode).toBe(mode);
+  });
+
+  test("preview and capture take a summary written by the agent", () => {
+    const { home, run } = sandbox();
+    const { transcript } = repoWithTranscript();
+    const summary = join(home, "summary.json");
+    writeFileSync(
+      summary,
+      JSON.stringify({
+        task: "Make webhook retries back off",
+        decisions: [{ text: "Capped exponential backoff with jitter", paths: ["src/webhooks/retry.ts"] }],
+        deadEnds: [{ text: "Rewrote everything in Haskell" }],
+        status: "done",
+      }),
+    );
+    const expected = {
+      task: "Make webhook retries back off",
+      decisions: [{ text: "Capped exponential backoff with jitter", paths: ["src/webhooks/retry.ts"] }],
+      deadEnds: [],
+      status: "done",
+    };
+    const preview = run(["preview", "--transcript", transcript, "--summary", summary, "--json"]);
+    expect(preview.stderr).toContain("Dropped 1 summary item(s)");
+    expect(JSON.parse(preview.stdout).manifest.summary).toMatchObject(expected);
+
+    const [record] = JSON.parse(run(["capture", "--transcript", transcript, "--summary", summary, "--json"]).stdout) as [ContextRecord];
+    expect(record).toMatchObject(expected);
   });
 
   test("export says so when the transcript has no user messages", () => {
@@ -420,6 +527,25 @@ describe("grapevine CLI", () => {
     expect(ana.run(["status"]).stdout).toContain(`Sync: ${target}. 0 change(s) waiting to be pushed. Nothing pulled yet.`);
     const captured = ana.run(["capture", "--transcript", transcript, "--summarizer", "heuristic", "--json"]);
     const [record] = JSON.parse(captured.stdout) as [ContextRecord];
+
+    // Nothing leaves until Ana has seen this version and approved it.
+    expect(captured.stderr).toContain("1 record(s) stay on this machine until you approve them");
+    expect(ana.run(["sync"]).stdout).toStartWith("Pushed 0, removed 0, 1 waiting for your approval");
+    expect(existsSync(folder) ? readdirSync(folder) : []).toEqual([]);
+    expect(ana.run(["status"]).stdout).toMatch(/1 record\(s\) waiting for your approval: .+ review\. 0 change\(s\) waiting/);
+    const review = ana.run(["review"]).stdout;
+    expect(review).toContain(`Task: ${record.task}`);
+    expect(review).toContain("Author: dev@acme.com");
+    expect(review).toContain("Nothing was sent.");
+    const [waiting] = JSON.parse(ana.run(["review", "--json"]).stdout) as [{ code: string; record: ContextRecord }];
+    expect(review).toContain(`approve ${waiting.code}`);
+    expect(waiting.record).not.toHaveProperty("transcriptRef");
+    const wrong = ana.run(["approve", "0000000000000000"]);
+    expect(wrong.code).toBe(1);
+    expect(wrong.stderr).toContain("No waiting record has code");
+    expect(ana.run(["approve", waiting.code]).stdout).toBe("Sent 1 record(s).\n");
+    expect(ana.run(["review"]).stdout).toBe("Nothing is waiting for your approval.\n");
+
     const shared = JSON.parse(readFileSync(join(folder, `${record.id}.json`), "utf8")) as ContextRecord;
     expect(shared).toMatchObject({ id: record.id, task: record.task, paths: [...record.paths].sort() });
     expect(shared).not.toHaveProperty("transcriptRef");
@@ -455,8 +581,11 @@ describe("grapevine CLI", () => {
 
     const captured = run(["capture", "--transcript", transcript, "--summarizer", "heuristic", "--json"]);
     expect(captured.code).toBe(0);
-    expect(captured.stderr).toContain("sync: push failed");
     const [record] = JSON.parse(captured.stdout) as [ContextRecord];
+    const [waiting] = JSON.parse(run(["review", "--json"]).stdout) as [{ code: string }];
+    const approved = run(["approve", waiting.code]);
+    expect(approved.stderr).toContain("sync: push failed");
+    expect(approved.stdout).toContain("1 approved but not sent yet");
 
     const found = run(["search", "-p", "src/webhooks/retry.ts", "--json"], { cwd: repo });
     expect(found.code).toBe(0);

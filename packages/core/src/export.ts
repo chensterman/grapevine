@@ -71,11 +71,12 @@ export function exportChat(options: ExportChatOptions): Chat {
 
   const turnOf = (turn: TranscriptTurn): ChatTurn => {
     const { at, tool } = turn;
+    const name = tool?.name && clean(tool.name);
     if (tool?.kind === "call") {
       const input = cleanInput(tool.input);
-      return { kind: "tool_call", name: tool.name, text: typeof input === "string" ? input : JSON.stringify(input ?? {}, null, 2), at };
+      return { kind: "tool_call", name, text: typeof input === "string" ? input : JSON.stringify(input ?? {}, null, 2), at };
     }
-    if (tool?.kind === "output") return { kind: "tool_output", name: tool.name, text: clean(tool.output), at };
+    if (tool?.kind === "output") return { kind: "tool_output", name, text: clean(tool.output), at };
     const kind = turn.role === "user" ? "prompt" : turn.role === "assistant" ? "reply" : "tool_output";
     return { kind, text: clean(turn.text), at };
   };
