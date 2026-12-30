@@ -54,6 +54,21 @@ describe("parseCursorTranscript", () => {
     ]);
   });
 
+  test("keeps whole calls, and outputs when the transcript has them", () => {
+    const input = { path: "/work/app/a.ts", contents: "x".repeat(500) };
+    const entry = (role: string, block: Record<string, unknown>) => JSON.stringify({ role, message: { content: [block] } });
+    const { turns } = parseCursorTranscript(
+      [
+        entry("assistant", { type: "tool_use", id: "t1", name: "Write", input }),
+        entry("user", { type: "tool_result", tool_use_id: "t1", content: [{ type: "text", text: "Created." }] }),
+      ].join("\n"),
+    );
+    expect(turns).toEqual([
+      { role: "tool", text: "Write(/work/app/a.ts)", tool: { kind: "call", name: "Write", input } },
+      { role: "tool", text: "result: Created.", tool: { kind: "output", name: "Write", output: "Created." } },
+    ]);
+  });
+
   test("detects grapevine share requests made through Cursor's MCP tool", () => {
     expect(transcript.shareRequest).toBe("share");
     const stopped = `${fixture}\n${JSON.stringify({

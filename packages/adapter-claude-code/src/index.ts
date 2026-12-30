@@ -25,6 +25,8 @@ const HARNESS_PREFIXES = ["<command-", "<local-command-"];
 interface ContentBlock {
   type: string;
   text?: string;
+  id?: string;
+  tool_use_id?: string;
   name?: string;
   input?: Record<string, unknown>;
   content?: unknown;
@@ -70,6 +72,7 @@ export function parseClaudeTranscript(jsonl: string, fallbackSessionId = "unknow
   let endedAt: string | undefined;
   let shareRequest: ShareRequest | undefined;
   let ranCommands = false;
+  const toolNames = new Map<string, string>();
 
   for (const raw of jsonl.split("\n")) {
     if (!raw.trim()) continue;
@@ -89,19 +92,21 @@ export function parseClaudeTranscript(jsonl: string, fallbackSessionId = "unknow
     if ((line.type !== "user" && line.type !== "assistant") || line.isMeta) continue;
 
     const role = line.type;
+    const at = line.timestamp;
     const content = line.message?.content;
     if (typeof content === "string") {
       if (!HARNESS_PREFIXES.some((prefix) => content.trimStart().startsWith(prefix))) {
-        turns.push({ role, text: content });
+        turns.push({ role, text: content, at });
       }
       continue;
     }
     for (const block of content ?? []) {
       if (block.type === "text" && block.text) {
-        turns.push({ role, text: block.text });
+        turns.push({ role, text: block.text, at });
       } else if (block.type === "tool_use" && block.name) {
         const input = block.input ?? {};
-        turns.push({ role: "tool", text: describeToolCall(block.name, input) });
+        if (block.id) toolNames.set(block.id, block.name);
+        turns.push({ role: "tool", text: describeToolCall(block.name, input), at, tool: { kind: "call", name: block.name, input } });
         const pathKey = EDIT_TOOLS[block.name];
         const path = pathKey ? input[pathKey] : undefined;
         if (typeof path === "string") touched.add(path);
@@ -112,7 +117,8 @@ export function parseClaudeTranscript(jsonl: string, fallbackSessionId = "unknow
         shareRequest = shareRequestFromToolCall(block.name, input) ?? shareRequest;
       } else if (block.type === "tool_result") {
         const text = toolResultText(block.content);
-        if (text.trim()) turns.push({ role: "tool", text: `result: ${text}` });
+        const name = toolNames.get(block.tool_use_id ?? "");
+        if (text.trim()) turns.push({ role: "tool", text: `result: ${text}`, at, tool: { kind: "output", name, output: text } });
       }
     }
   }

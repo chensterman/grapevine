@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import * as claudeCode from "@chensterman/grapevine-adapter-claude-code";
 import * as codex from "@chensterman/grapevine-adapter-codex";
@@ -16,6 +16,8 @@ import {
   createSummarizer,
   DEFAULT_PULL_INTERVAL_MINUTES,
   describeSummarizer,
+  exportChat,
+  formatChat,
   formatRecord,
   formatResults,
   type GrapevineConfig,
@@ -67,6 +69,9 @@ Usage:
   grapevine capture --transcript <file> [--agent claude-code|cursor|codex] [--cwd <dir>] [--summarizer <provider>] [--json]
   grapevine capture --agent devin --session <id> [--cwd <dir>] [--summarizer <provider>] [--json]
       Summarize and store one session now, whether or not it was shared in-session.
+  grapevine export --transcript <file> [--agent claude-code|cursor|codex] [--out <file>]
+  grapevine export --agent devin --session <id> [--out <file>]
+      Write one session's full chat, tool output included, to a local file with secrets redacted. Sends nothing.
   grapevine sync [--push] [--pull]
       Send this machine's records to the team's sync target and fetch teammates' records. Both by default.
   grapevine status
@@ -246,6 +251,45 @@ function scopeOf(cwd: string, values: { repo?: string; "all-repos"?: boolean; pa
   });
 }
 
+/** Loads the session named by `--agent`, `--transcript`, and `--session`. */
+function loadSession(command: string, values: { agent: string; transcript?: string; session?: string }) {
+  const agent = agentFor(values.agent);
+  const source = values.transcript ?? agent.sessionStore?.();
+  if (!source) throw new Error(`${command} needs --transcript <file>`);
+  if (agent.sessionStore && !values.session) throw new Error(`${command} --agent ${values.agent} needs --session <id>`);
+  const path = resolve(source);
+  return { path, transcript: agent.loadTranscript(path, values.session ?? basename(path, ".jsonl")) };
+}
+
+function commandExport(ctx: Context, args: string[]): void {
+  const { values } = parseArgs({
+    args,
+    options: {
+      transcript: { type: "string" },
+      session: { type: "string" },
+      agent: { type: "string", default: claudeCode.AGENT },
+      out: { type: "string" },
+    },
+  });
+  const { path, transcript } = loadSession("export", values);
+  const chat = exportChat({ transcript, agent: values.agent, redactPatterns: ctx.config.redact.patterns });
+  if (chat.counts.prompt === 0) {
+    throw new Error(`No user messages in ${path}. If another agent wrote it, pass --agent.`);
+  }
+  const name = `${values.agent}-${transcript.sessionId.replace(/[^A-Za-z0-9._-]/g, "-")}.jsonl`;
+  const out = resolve(values.out ?? join(ctx.home, "exports", name));
+  mkdirSync(dirname(out), { recursive: true });
+  // A chat holds more than any one secret pattern can catch, so only its owner may read the copy.
+  writeFileSync(out, formatChat(chat), { mode: 0o600 });
+  chmodSync(out, 0o600);
+  const { prompt, reply, tool_call, tool_output } = chat.counts;
+  console.log(`Wrote ${out}`);
+  console.log(
+    `${prompt} prompt(s), ${reply} repl${reply === 1 ? "y" : "ies"}, ${tool_call} tool call(s), ${tool_output} tool output(s). ` +
+      `${chat.redactions} secret(s) redacted. Nothing was sent.`,
+  );
+}
+
 async function commandCapture(ctx: Context, args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
@@ -258,13 +302,7 @@ async function commandCapture(ctx: Context, args: string[]): Promise<void> {
       json: { type: "boolean", default: false },
     },
   });
-  const agent = agentFor(values.agent);
-  const source = values.transcript ?? agent.sessionStore?.();
-  if (!source) throw new Error("capture needs --transcript <file>");
-  if (agent.sessionStore && !values.session) throw new Error(`capture --agent ${values.agent} needs --session <id>`);
-
-  const transcriptPath = resolve(source);
-  const transcript = agent.loadTranscript(transcriptPath, values.session ?? basename(transcriptPath, ".jsonl"));
+  const { path: transcriptPath, transcript } = loadSession("capture", values);
   const summarizer = summarizerFor(ctx, values.summarizer);
   const store = openStore(ctx);
   try {
@@ -574,6 +612,9 @@ export async function main(argv: string[]): Promise<number> {
       return 0;
     case "capture":
       await commandCapture(ctx, args);
+      return 0;
+    case "export":
+      commandExport(ctx, args);
       return 0;
     case "search":
       await commandSearch(ctx, args);

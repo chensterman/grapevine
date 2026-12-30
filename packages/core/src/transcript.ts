@@ -2,7 +2,26 @@ export type TurnRole = "user" | "assistant" | "tool";
 
 export interface TranscriptTurn {
   role: TurnRole;
+  /** What the summarizer reads. A tool call is shortened to its name and main argument. */
   text: string;
+  /** When the agent recorded the turn, in ISO 8601. Absent when it keeps no times. */
+  at?: string;
+  /** For a tool turn, the whole call or output behind `text`. Not redacted. */
+  tool?: ToolCallDetail | ToolOutputDetail;
+}
+
+export interface ToolCallDetail {
+  kind: "call";
+  name: string;
+  /** Everything the tool was called with: named arguments, or text for freeform tools. */
+  input: unknown;
+}
+
+export interface ToolOutputDetail {
+  kind: "output";
+  /** The tool that returned it, when the agent links outputs to calls. */
+  name?: string;
+  output: string;
 }
 
 /** Agent-agnostic view of a session. Adapters convert each tool's native format into this. */

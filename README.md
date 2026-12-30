@@ -6,7 +6,7 @@ grapevine is path-indexed team memory for coding agents. When you ask your agent
 
 - **Opt-in, then hands-free.** Say "share this session" and agent hooks keep the record up to date from then on. Sessions you don't share are never summarized.
 - **Indexed by code.** Retrieval is driven by the paths you're about to edit, not by chat channels.
-- **Distilled, not transcripts.** Only redacted summaries are stored. Raw transcripts stay on the author's machine.
+- **Distilled, not transcripts.** Records are redacted summaries. Raw transcripts stay on the author's machine. When you want the whole chat, [`grapevine export`](#exporting-a-full-chat) writes a redacted copy to a local file.
 - **Yours.** Local SQLite today; bring your own model for summaries, including local ones.
 
 > Status: early (v0.1). Works locally for one person with Claude Code, Cursor, and Codex. Devin CLI and Desktop support is experimental. A team shares records through a [sync target](#team-sharing) it plugs in; none ships with grapevine yet. See the [roadmap](#roadmap).
@@ -84,6 +84,20 @@ Point `sync.target` in the config at the module and grapevine does the rest:
 
 `grapevine sync` pushes and pulls now, and `grapevine status` shows what is waiting. Records captured before the target was configured are not pushed.
 
+### Exporting a full chat
+
+A record is a summary. To keep or study the whole conversation, export it:
+
+```sh
+grapevine export --transcript ~/.claude/projects/<project>/<session>.jsonl
+grapevine export --agent codex --transcript <file>
+grapevine export --agent devin --session <id>
+```
+
+This writes every message, tool call and tool output, untruncated, to `~/.grapevine/exports/` (or `--out <file>`), readable only by you. Secrets are redacted and images removed. The format is the same for every agent: JSON Lines, with a header on the first line and then one turn per line, each a `prompt`, `reply`, `tool_call` or `tool_output`. The header's `sessionKey` matches the session's records. Cursor chats include tool output only when Cursor's transcript has it.
+
+Export runs only when you call it and sends nothing. Redaction catches known secret formats, not everything private, so read a chat before you pass it on.
+
 ## Quick start
 
 Requires [Bun](https://bun.sh) 1.2+ and git.
@@ -132,6 +146,7 @@ grapevine search -p src/webhooks/retry.ts        # what do we know about this fi
 grapevine search "redis cluster multi"           # full-text over tasks, decisions, dead ends
 grapevine recent --all-repos                     # newest sessions everywhere
 grapevine capture --transcript ~/.claude/projects/<project>/<session>.jsonl   # share a past session
+grapevine export --transcript <file>             # write the full redacted chat to a local file
 grapevine status                                 # capture mode, summarizer, and sync target
 grapevine sync                                   # push queued records and pull teammates' records now
 grapevine key set openai                         # save a key for grapevine only
@@ -185,7 +200,8 @@ Results are ranked by path proximity (same file, then same directory, then nearb
 - Secrets are redacted before anything reaches the summarizer, and again on the summary. Built-in rules cover private keys, AWS, GitHub, Anthropic, OpenAI, Slack, JWTs, bearer tokens, URL credentials, and `password=`-style assignments.
 - Nothing is summarized unless you share the session (or set `capture.mode` to `always`).
 - With no grapevine key configured, nothing leaves your machine. With one, the redacted transcript of shared sessions is sent to that model. Use a local model if transcripts can't leave your machine.
-- Only the distilled record is stored. `transcriptRef` is a local file path, never the transcript itself.
+- Capture stores only the distilled record. `transcriptRef` is a local file path, never the transcript itself.
+- `grapevine export` writes a redacted copy of the full chat to a local file, only when you run it. grapevine never sends that file anywhere.
 - With a sync target configured, the distilled record of each shared session is sent to it, without `transcriptRef`. Transcripts are never sent.
 
 ## Architecture

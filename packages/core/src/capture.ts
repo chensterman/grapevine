@@ -100,7 +100,11 @@ export async function capture(options: CaptureOptions): Promise<ContextRecord[]>
   const patterns = options.redactPatterns ?? [];
   const clean = (text: string) => redact(text, patterns).text;
 
-  const transcript: Transcript = { ...raw, turns: raw.turns.map((turn) => ({ ...turn, text: clean(turn.text) })) };
+  // `tool` holds unredacted detail that no summary needs, so it stops here.
+  const transcript: Transcript = {
+    ...raw,
+    turns: raw.turns.map(({ tool: _unredacted, ...turn }) => ({ ...turn, text: clean(turn.text) })),
+  };
   const sessionKey = `${agent}:${raw.sessionId}`;
   const existing = await store.listBySession(sessionKey);
   const startedAt = existing.find((record) => record.startedAt)?.startedAt ?? raw.startedAt;

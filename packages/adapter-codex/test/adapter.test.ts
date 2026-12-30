@@ -42,6 +42,23 @@ describe("parseCodexTranscript", () => {
     expect(tools.some((text) => text.startsWith('shell({"command"'))).toBe(true);
   });
 
+  test("keeps whole calls and links each output to its call", () => {
+    const command = `echo ${"x".repeat(500)}`;
+    const { turns } = parseCodexTranscript(
+      [
+        line({ type: "function_call", name: "shell", call_id: "c1", arguments: JSON.stringify({ command }) }),
+        line({ type: "function_call_output", call_id: "c1", output: "done" }),
+        line({ type: "custom_tool_call", name: "exec", call_id: "c2", input: command }),
+      ].join("\n"),
+    );
+    expect(turns.map((turn) => turn.tool)).toEqual([
+      { kind: "call", name: "shell", input: { command } },
+      { kind: "output", name: "shell", output: "done" },
+      { kind: "call", name: "exec", input: command },
+    ]);
+    expect(turns[0]?.text.length).toBeLessThan(250);
+  });
+
   test("detects share calls but not mentions of the tool name", () => {
     expect(transcript.shareRequest).toBe("share");
     const mentionOnly = fixture
@@ -69,7 +86,7 @@ describe("parseCodexTranscript", () => {
     const text = "<external_links>\nsearch results\n</external_links>\n<timestamp>Mon</timestamp>\n<user_query>\nFix the flaky test\n</user_query>";
     const wrapped = line({ type: "message", role: "user", content: [{ type: "input_text", text }] });
     const turns = parseCodexTranscript(wrapped).turns;
-    expect(turns).toEqual([{ role: "user", text: "Fix the flaky test" }]);
+    expect(turns).toEqual([{ role: "user", text: "Fix the flaky test", at: "2026-11-01T18:06:00.000Z" }]);
   });
 
   test("tolerates empty and malformed input", () => {
