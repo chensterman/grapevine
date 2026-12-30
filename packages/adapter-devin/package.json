@@ -2,6 +2,7 @@
   "name": "@chensterman/grapevine-adapter-devin",
   "version": "0.1.0",
   "description": "Devin CLI and Desktop session parsing and hook installation for grapevine.",
+  "private": true,
   "type": "module",
   "license": "MIT",
   "exports": {

@@ -185,14 +185,14 @@ export function createSummarizer(
 }
 
 /** Plain-language status plus setup steps, written for a coding agent to relay to the user. */
-export function describeSummarizer(resolved: ResolvedSummarizer, home = grapevineHome()): string {
+export function describeSummarizer(resolved: ResolvedSummarizer, home = grapevineHome(), command = "grapevine"): string {
   const setup = `To turn on model summaries, the user picks one option:
-1. Save a key for grapevine only. The user runs this in their own terminal and pastes the key at the hidden prompt (\`grapevine\` is \`bun <grapevine checkout>/packages/cli/src/main.ts\` without a global install):
-   grapevine key set openai      # or: grapevine key set anthropic
+1. Save a key for grapevine only. The user runs this in their own terminal and pastes the key at the hidden prompt:
+   ${command} key set openai      # or: ${command} key set anthropic
    Never ask the user to paste a key into the chat.
 2. Or export GRAPEVINE_OPENAI_API_KEY / GRAPEVINE_ANTHROPIC_API_KEY in their shell profile, then restart the editor so hooks see it. Grapevine ignores generic names like OPENAI_API_KEY on purpose.
 3. Or use a local model with no data leaving the machine: set "summarizer" in ${configPath(home)} to {"provider": "openai-compatible", "baseUrl": "http://localhost:11434/v1", "model": "<model>", "apiKeyEnv": "<any set variable>"}.
-Check the result with: grapevine status`;
+Check the result with: ${command} status`;
 
   if (resolved.provider === "heuristic") {
     return `Summarizer: heuristic (no model, nothing leaves this machine). Records only get the task and changed files, no decisions or dead ends.\n\n${setup}`;

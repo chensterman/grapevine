@@ -4,3 +4,7 @@ dist/
 *.db-shm
 *.db-wal
 .DS_Store
+*.tgz
+# Copied in by the package build.
+packages/cli/README.md
+packages/cli/LICENSE
