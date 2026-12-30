@@ -158,11 +158,10 @@ alias grapevine="bun $PWD/packages/cli/src/main.ts"   # optional, for the comman
 
 Hooks and MCP config point at the absolute path of this checkout, so they keep working without `grapevine` on your `PATH`.
 
-Grapevine is also one installable package, `@chensterman/grapevine`. It is not on npm yet, so build it from a checkout:
+To install it as a package instead of keeping a checkout:
 
 ```sh
-(cd packages/cli && bun pm pack --destination /tmp)
-bun add -g /tmp/chensterman-grapevine-0.1.0.tgz
+bun add -g @chensterman/grapevine
 grapevine init                # points hooks and MCP config at the installed copy
 ```
 
