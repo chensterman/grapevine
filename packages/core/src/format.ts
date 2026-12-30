@@ -106,7 +106,7 @@ function omittedLines(omitted: Omitted = {}): string[] {
   const names = (Object.keys(OMITTED_NAMES) as (keyof Omitted)[]).filter((name) => omitted[name]);
   if (names.length === 0) return [];
   return [
-    `Too long to list in full. Left out below and in the manifest, but still in the chat: ${names.map((name) => `${omitted[name]} ${OMITTED_NAMES[name]}`).join(", ")}.`,
+    `Too long to list in full. Left out below and in the manifest: ${names.map((name) => `${omitted[name]} ${OMITTED_NAMES[name]}`).join(", ")}. The chat may still mention them.`,
     ...(omitted.paths ? ["This chat can't be found by the changed files that were left out."] : []),
   ];
 }

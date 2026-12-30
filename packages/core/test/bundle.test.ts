@@ -161,6 +161,8 @@ describe("buildShareBundle", () => {
     expect(writer.repos[0]!.paths.length + writer.omitted!.paths!).toBe(3000);
     expect(writer.text).toContain(`${writer.omitted!.paths} changed files`);
     expect(writer.text).toContain("can't be found by the changed files");
+    // Git can report a changed file that no turn names, so the preview must not promise that the chat has it.
+    expect(writer.text).toContain("The chat may still mention them.");
   });
 
   test("uses an earlier record to place files whose checkout is gone", async () => {
