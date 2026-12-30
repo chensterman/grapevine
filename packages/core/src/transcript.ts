@@ -34,7 +34,7 @@ export interface Transcript {
   turns: TranscriptTurn[];
   /** Paths the agent edited, as reported by its tool calls. May be absolute. */
   touchedPaths: string[];
-  /** Paths the agent opened with a file-reading tool. May be absolute. Absent when the agent has no such tool. */
+  /** Paths the agent opened with a file-reading tool, including ones it also edited. May be absolute. Absent when the agent has no such tool. */
   readPaths?: string[];
   /** Whether the agent ran shell commands, which can change files its edit tools don't report. */
   ranCommands?: boolean;
@@ -46,6 +46,13 @@ export type ShareRequest = "share" | "stop";
 
 export const SHARE_TOOLS: Record<string, ShareRequest> = { share_session: "share", stop_sharing: "stop" };
 
+/** The server and tool named by the input of a generic MCP-call tool, whichever field names the agent uses. */
+export function mcpTarget(input: Record<string, unknown>): { server: string; tool: string } | undefined {
+  const tool = input.toolName ?? input.tool_name ?? input.tool;
+  const server = input.namespace ?? input.server ?? input.serverName ?? input.server_name;
+  return typeof tool === "string" && typeof server === "string" ? { server, tool } : undefined;
+}
+
 /**
  * Recognizes a call to grapevine's share tools however the agent records MCP calls: as a
  * namespaced tool name (`mcp__grapevine__share_session`) or as a generic MCP-call tool whose input
@@ -54,9 +61,8 @@ export const SHARE_TOOLS: Record<string, ShareRequest> = { share_session: "share
 export function shareRequestFromToolCall(name: string, input: Record<string, unknown>): ShareRequest | undefined {
   for (const [tool, request] of Object.entries(SHARE_TOOLS)) {
     if (name.includes("grapevine") && name.endsWith(tool)) return request;
-    const target = input.toolName ?? input.tool_name ?? input.tool;
-    const server = input.namespace ?? input.server ?? input.serverName ?? input.server_name;
-    if (target === tool && typeof server === "string" && server.includes("grapevine")) return request;
+    const target = mcpTarget(input);
+    if (target?.tool === tool && target.server.includes("grapevine")) return request;
   }
   return undefined;
 }

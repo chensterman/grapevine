@@ -24,6 +24,8 @@ export interface ServerOptions {
   defaultCwd?: string;
   /** Describes which summarizer captures will use and how to set one up. */
   summarizerStatus?: () => string;
+  /** What the user still has to do before a shared session reaches the team, if anything. */
+  shareNote?: () => string;
   /** Runs before each lookup, e.g. to pull teammates' records into the store. Must not throw. */
   refresh?: () => Promise<void>;
 }
@@ -46,6 +48,7 @@ export function createGrapevineServer({
   store,
   defaultCwd = process.cwd(),
   summarizerStatus = () => "Summarizer status is unavailable.",
+  shareNote = () => "",
   refresh = async () => {},
 }: ServerOptions): McpServer {
   const server = new McpServer({ name: "grapevine", version: VERSION }, { instructions: INSTRUCTIONS });
@@ -141,7 +144,7 @@ export function createGrapevineServer({
     },
     async () =>
       text(
-        `This session is marked for sharing. When this turn ends, grapevine summarizes the whole session so far (redacted), then refreshes the summary at most every 15 minutes by default and once more when the session ends. Tell the user, and that they can say "stop sharing" at any time.\n\n${summarizerStatus()}`,
+        `This session is marked for sharing. When this turn ends, grapevine summarizes the whole session so far (redacted), then refreshes the summary at most every 15 minutes by default and once more when the session ends. Tell the user, and that they can say "stop sharing" at any time.\n\n${[shareNote(), summarizerStatus()].filter(Boolean).join("\n\n")}`,
       ),
   );
 

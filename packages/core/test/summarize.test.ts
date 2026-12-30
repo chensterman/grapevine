@@ -3,7 +3,7 @@ import { mkdtempSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createSummarizer, describeSummarizer, loadCredentials, resolveSummarizer, saveCredential } from "../src/config.ts";
-import { parseSummary, type SummaryInput } from "../src/summarize.ts";
+import { agentSummarizer, parseAgentSummary, parseSummary, type SummaryInput } from "../src/summarize.ts";
 
 const input: SummaryInput = {
   transcript: { sessionId: "s", turns: [{ role: "user", text: "Fix retries\nmore detail" }], touchedPaths: [] },
@@ -147,5 +147,45 @@ describe("summarizer opt-in", () => {
     expect(statSync(join(home, "credentials.json")).mode & 0o777).toBe(0o600);
     saveCredential(home, "openai", undefined);
     expect(loadCredentials(home)).toEqual({});
+  });
+});
+
+describe("parseAgentSummary", () => {
+  test("fills in what is optional", () => {
+    expect(parseAgentSummary(JSON.stringify({ task: " Fix retries ", decisions: ["Capped backoff"], deadEnds: [{ text: "Fixed delay" }] }))).toEqual({
+      task: "Fix retries",
+      decisions: [{ text: "Capped backoff", paths: [], turns: [] }],
+      deadEnds: [{ text: "Fixed delay", paths: [], turns: [] }],
+      openQuestions: [],
+      pending: [],
+      status: "in_progress",
+    });
+  });
+
+  test("rejects what a model's reply would have repaired, and shows the expected shape", () => {
+    for (const bad of [
+      "Here is the summary: {}",
+      "{}",
+      JSON.stringify({ task: "x", dead_ends: [] }),
+      JSON.stringify({ task: "x", status: "finished" }),
+      JSON.stringify({ task: "x", decisions: [{ text: "y".repeat(401) }] }),
+      JSON.stringify({ task: "x", decisions: Array(9).fill("y") }),
+    ]) {
+      expect(() => parseAgentSummary(bad)).toThrow();
+    }
+    expect(() => parseAgentSummary("{}")).toThrow('"deadEnds"');
+  });
+});
+
+describe("agentSummarizer", () => {
+  test("checks items without turns against the whole session and completes paths that match one file", async () => {
+    const summary = parseAgentSummary(
+      JSON.stringify({ task: "t", decisions: [{ text: "a", paths: ["retry.ts", "./src/retry.ts", "gone.ts"] }, { text: "b", turns: [7] }] }),
+    );
+    const result = await agentSummarizer(summary).summarize({ ...input, paths: ["src/retry.ts", "lib/gone.ts", "src/gone.ts"] });
+    expect(result.decisions).toEqual([
+      { text: "a", paths: ["src/retry.ts", "src/retry.ts", "gone.ts"], turns: [1] },
+      { text: "b", paths: [], turns: [7] },
+    ]);
   });
 });

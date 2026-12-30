@@ -9,17 +9,24 @@ import * as codex from "@chensterman/grapevine-adapter-codex";
 import * as cursor from "@chensterman/grapevine-adapter-cursor";
 import * as devin from "@chensterman/grapevine-adapter-devin";
 import {
+  AGENT_SUMMARY_SHAPE,
   ALL_REPOS,
+  agentSummarizer,
+  approveRecord,
+  buildShareBundle,
   capture,
   changedSinceIn,
   configPath,
   createSummarizer,
   DEFAULT_PULL_INTERVAL_MINUTES,
   describeSummarizer,
+  type ContextRecord,
   exportChat,
   formatChat,
   formatRecord,
   formatResults,
+  formatSharedRecord,
+  formatSharePreview,
   type GrapevineConfig,
   grapevineHome,
   heuristicSummarizer,
@@ -30,6 +37,7 @@ import {
   loadConfig,
   loadCredentials,
   loadSyncTarget,
+  parseAgentSummary,
   pull,
   pullIfStale,
   push,
@@ -49,6 +57,9 @@ import {
   syncDir,
   type Transcript,
   VERSION,
+  type WaitingRecord,
+  waitingForApproval,
+  writeShareBundle,
 } from "@chensterman/grapevine-core";
 import { runStdioServer } from "@chensterman/grapevine-mcp";
 import { openSqliteStore } from "@chensterman/grapevine-store-sqlite";
@@ -66,14 +77,19 @@ Usage:
       Find records by path and/or text, scoped to the current repo by default.
   grapevine recent [--repo <id> | --all-repos] [-n <limit>] [--json]
       List the most recent sessions.
-  grapevine capture --transcript <file> [--agent claude-code|cursor|codex] [--cwd <dir>] [--summarizer <provider>] [--json]
-  grapevine capture --agent devin --session <id> [--cwd <dir>] [--summarizer <provider>] [--json]
+  grapevine capture <session> [--cwd <dir>] [--summarizer <provider> | --summary <file>] [--json]
       Summarize and store one session now, whether or not it was shared in-session.
-  grapevine export --transcript <file> [--agent claude-code|cursor|codex] [--out <file>]
-  grapevine export --agent devin --session <id> [--out <file>]
+  grapevine export <session> [--out <file>]
       Write one session's full chat, tool output included, to a local file with secrets redacted. Sends nothing.
+  grapevine preview <session> [--summary <file>] [--cwd <dir>] [--out <dir>] [--json]
+      Write the full redacted chat and a manifest that describes it to a private folder, and show what is in them.
+      Sends nothing. --json prints the folder, the manifest, and a hash of both files to approve.
+  grapevine review [--json]
+      Show each record waiting to go to the sync target, exactly as it would be sent, and ask whether to send it.
+  grapevine approve <code>...
+      Send the waiting records with these codes, as shown by review. For an agent to run after its user says yes.
   grapevine sync [--push] [--pull]
-      Send this machine's records to the team's sync target and fetch teammates' records. Both by default.
+      Send this machine's approved records to the team's sync target and fetch teammates' records. Both by default.
   grapevine status
       Show the capture mode, which summarizer captures will use, and the sync target.
   grapevine key set|remove anthropic|openai
@@ -82,6 +98,13 @@ Usage:
       Agent hook entry point. Reads hook JSON on stdin and captures shared sessions in the background.
   grapevine mcp
       Run the MCP server on stdio.
+
+<session> is one of:
+  --transcript <file> [--agent claude-code|cursor|codex]
+  --session <id> [--agent claude-code|cursor|codex|devin]
+
+--summary <file> is a summary written by your own coding agent, so no model is called:
+${AGENT_SUMMARY_SHAPE}
 
 Environment:
   GRAPEVINE_HOME                Config, database, logs, and saved keys (default ~/.grapevine)
@@ -103,6 +126,8 @@ interface Agent {
   loadTranscript: (source: string, sessionId: string) => Transcript;
   /** Where the agent keeps sessions, when that is one place rather than a file per session. */
   sessionStore?: () => string;
+  /** Finds a session's transcript file, when the agent keeps a file per session. */
+  findTranscript?: (sessionId: string) => string | undefined;
   parseHookInput: (raw: string) => HookInput | null;
   sessionEndEvent: string;
 }
@@ -115,16 +140,19 @@ const fromFile =
 const AGENTS: Record<string, Agent> = {
   [claudeCode.AGENT]: {
     loadTranscript: fromFile(claudeCode.parseClaudeTranscript),
+    findTranscript: claudeCode.findTranscript,
     parseHookInput: claudeCode.parseHookInput,
     sessionEndEvent: "SessionEnd",
   },
   [cursor.AGENT]: {
     loadTranscript: fromFile(cursor.parseCursorTranscript),
+    findTranscript: cursor.findTranscript,
     parseHookInput: cursor.parseHookInput,
     sessionEndEvent: "sessionEnd",
   },
   [codex.AGENT]: {
     loadTranscript: fromFile(codex.parseCodexTranscript),
+    findTranscript: codex.findTranscript,
     parseHookInput: codex.parseHookInput,
     sessionEndEvent: "SessionEnd",
   },
@@ -160,23 +188,31 @@ function ownStore(ctx: Context, store: Store): Store {
   return ctx.config.sync ? queueWrites(store, syncDir(ctx.home)) : store;
 }
 
+const noTarget = (ctx: Context) => new Error(`No sync target is configured. Set "sync" in ${configPath(ctx.home)}.`);
+
 let loadedTarget: Promise<SyncTarget> | undefined;
 
 async function syncOptions(ctx: Context, store: Store): Promise<SyncOptions> {
-  if (!ctx.config.sync) throw new Error(`No sync target is configured. Set "sync" in ${configPath(ctx.home)}.`);
+  if (!ctx.config.sync) throw noTarget(ctx);
   loadedTarget ??= loadSyncTarget(ctx.config.sync, ctx.home);
   return { target: await loadedTarget, store, dir: syncDir(ctx.home), onWarning: log };
 }
 
-/** Sends this machine's queued changes to the team. Never throws: what fails stays queued for the next push. */
+/** Sends this machine's approved changes to the team. Never throws: what fails stays queued for the next push. */
 async function pushQueued(ctx: Context, store: Store): Promise<void> {
   if (!ctx.config.sync) return;
   try {
-    await push(await syncOptions(ctx, store));
+    const dir = syncDir(ctx.home);
+    const waiting = await waitingForApproval(store, dir);
+    if (waiting.length) log(`${waiting.length} record(s) stay on this machine until you approve them: ${ownCommand("review")}`);
+    if (queuedChanges(dir).length > waiting.length) await push(await syncOptions(ctx, store));
   } catch (error) {
     log(`sync: push failed: ${String(error)}`);
   }
 }
+
+/** How the user runs a grapevine command, which works without `grapevine` on their PATH. */
+const ownCommand = (...args: string[]) => shellCommand([...selfCommand(), ...args]);
 
 /** How long an agent's lookup waits for teammates' records before answering from what is already local. */
 const LOOKUP_WAIT_MS = 4000;
@@ -254,12 +290,28 @@ function scopeOf(cwd: string, values: { repo?: string; "all-repos"?: boolean; pa
 /** Loads the session named by `--agent`, `--transcript`, and `--session`. */
 function loadSession(command: string, values: { agent: string; transcript?: string; session?: string }) {
   const agent = agentFor(values.agent);
-  const source = values.transcript ?? agent.sessionStore?.();
-  if (!source) throw new Error(`${command} needs --transcript <file>`);
-  if (agent.sessionStore && !values.session) throw new Error(`${command} --agent ${values.agent} needs --session <id>`);
+  const { session } = values;
+  if (agent.sessionStore && !session) throw new Error(`${command} --agent ${values.agent} needs --session <id>`);
+  // The id becomes part of a file name, so one that could name another folder finds nothing.
+  const find = (id: string) => (/^[\w-][\w.-]*$/.test(id) ? agent.findTranscript?.(id) : undefined);
+  const source = values.transcript ?? agent.sessionStore?.() ?? (session && find(session));
+  if (!source) {
+    throw new Error(
+      session
+        ? `No ${values.agent} session "${session}" on this machine. If another agent ran it, pass --agent.`
+        : `${command} needs --transcript <file> or --session <id>`,
+    );
+  }
   const path = resolve(source);
-  return { path, transcript: agent.loadTranscript(path, values.session ?? basename(path, ".jsonl")) };
+  const transcript = agent.loadTranscript(path, session ?? basename(path, ".jsonl"));
+  // An exported chat leaves blank turns out, so they are dropped here too: a summary cites turns by number.
+  return { path, transcript: { ...transcript, turns: transcript.turns.filter((turn) => turn.text.trim()) } };
 }
+
+/** The name an exported session gets under `exports/`. */
+const exportName = (agent: string, sessionId: string) => `${agent}-${sessionId.replace(/[^A-Za-z0-9._-]/g, "-")}`;
+
+const noPrompts = (path: string) => new Error(`No user messages in ${path}. If another agent wrote it, pass --agent.`);
 
 function commandExport(ctx: Context, args: string[]): void {
   const { values } = parseArgs({
@@ -273,11 +325,8 @@ function commandExport(ctx: Context, args: string[]): void {
   });
   const { path, transcript } = loadSession("export", values);
   const chat = exportChat({ transcript, agent: values.agent, redactPatterns: ctx.config.redact.patterns });
-  if (chat.counts.prompt === 0) {
-    throw new Error(`No user messages in ${path}. If another agent wrote it, pass --agent.`);
-  }
-  const name = `${values.agent}-${transcript.sessionId.replace(/[^A-Za-z0-9._-]/g, "-")}.jsonl`;
-  const out = resolve(values.out ?? join(ctx.home, "exports", name));
+  if (chat.counts.prompt === 0) throw noPrompts(path);
+  const out = resolve(values.out ?? join(ctx.home, "exports", `${exportName(values.agent, transcript.sessionId)}.jsonl`));
   mkdirSync(dirname(out), { recursive: true });
   // A chat holds more than any one secret pattern can catch, so only its owner may read the copy.
   writeFileSync(out, formatChat(chat), { mode: 0o600 });
@@ -290,6 +339,47 @@ function commandExport(ctx: Context, args: string[]): void {
   );
 }
 
+async function commandPreview(ctx: Context, args: string[]): Promise<void> {
+  const { values } = parseArgs({
+    args,
+    options: {
+      transcript: { type: "string" },
+      session: { type: "string" },
+      agent: { type: "string", default: claudeCode.AGENT },
+      summary: { type: "string" },
+      cwd: { type: "string" },
+      out: { type: "string" },
+      json: { type: "boolean", default: false },
+    },
+  });
+  const { path, transcript } = loadSession("preview", values);
+  const summary = values.summary ? parseAgentSummary(readFileSync(values.summary, "utf8")) : undefined;
+  let existing: ContextRecord[] = [];
+  if (existsSync(storePath(ctx.config, ctx.home))) {
+    const store = openStore(ctx);
+    try {
+      existing = await store.listBySession(`${values.agent}:${transcript.sessionId}`);
+    } finally {
+      store.close();
+    }
+  }
+  const bundle = await buildShareBundle({
+    transcript,
+    agent: values.agent,
+    cwd: values.cwd,
+    summary,
+    existing,
+    redactPatterns: ctx.config.redact.patterns,
+    onWarning: log,
+  });
+  const { manifest, approval } = bundle;
+  if (manifest.counts.prompt === 0) throw noPrompts(path);
+  const dir = resolve(values.out ?? join(ctx.home, "exports", exportName(values.agent, transcript.sessionId)));
+  writeShareBundle(dir, bundle);
+  if (values.json) console.log(JSON.stringify({ dir, manifest, approval }, null, 2));
+  else console.log(formatSharePreview(manifest, { dir, approval, ranCommands: transcript.ranCommands }));
+}
+
 async function commandCapture(ctx: Context, args: string[]): Promise<void> {
   const { values } = parseArgs({
     args,
@@ -299,11 +389,15 @@ async function commandCapture(ctx: Context, args: string[]): Promise<void> {
       agent: { type: "string", default: claudeCode.AGENT },
       cwd: { type: "string" },
       summarizer: { type: "string" },
+      summary: { type: "string" },
       json: { type: "boolean", default: false },
     },
   });
+  if (values.summary && values.summarizer) throw new Error("Pass --summary or --summarizer, not both");
   const { path: transcriptPath, transcript } = loadSession("capture", values);
-  const summarizer = summarizerFor(ctx, values.summarizer);
+  const summarizer = values.summary
+    ? agentSummarizer(parseAgentSummary(readFileSync(values.summary, "utf8")))
+    : summarizerFor(ctx, values.summarizer);
   const store = openStore(ctx);
   try {
     const records = await capture({
@@ -446,7 +540,66 @@ async function commandRecent(ctx: Context, args: string[]): Promise<void> {
   }
 }
 
-function commandStatus(ctx: Context): void {
+const APPROVAL_CODE_CHARS = 16;
+
+const approvalCode = ({ version }: WaitingRecord) => version.slice(0, APPROVAL_CODE_CHARS);
+
+/** Marks the records approved and sends them. One that cannot be sent now goes out with a later push. */
+async function sendApproved(ctx: Context, store: Store, approved: WaitingRecord[]): Promise<void> {
+  const dir = syncDir(ctx.home);
+  for (const waiting of approved) approveRecord(dir, waiting);
+  await pushQueued(ctx, store);
+  const queued = new Set(queuedChanges(dir).map((change) => change.id));
+  const unsent = approved.filter(({ record }) => queued.has(record.id)).length;
+  console.log(`Sent ${approved.length - unsent} record(s).${unsent ? ` ${unsent} approved but not sent yet; they go out with the next push.` : ""}`);
+}
+
+async function commandReview(ctx: Context, args: string[]): Promise<void> {
+  const { values } = parseArgs({ args, options: { json: { type: "boolean", default: false } } });
+  if (!ctx.config.sync) throw noTarget(ctx);
+  const store = openStore(ctx);
+  try {
+    const waiting = await waitingForApproval(store, syncDir(ctx.home));
+    if (values.json) {
+      console.log(JSON.stringify(waiting.map((entry) => ({ code: approvalCode(entry), record: entry.record })), null, 2));
+      return;
+    }
+    if (waiting.length === 0) {
+      console.log("Nothing is waiting for your approval.");
+      return;
+    }
+    const approved: WaitingRecord[] = [];
+    for (const entry of waiting) {
+      console.log(`${formatSharedRecord(entry.record)}\n`);
+      if (!process.stdin.isTTY) console.log(`To send it: ${ownCommand("approve", approvalCode(entry))}\n`);
+      else if (confirm(`Send this to ${ctx.config.sync.target}?`)) approved.push(entry);
+    }
+    if (approved.length) await sendApproved(ctx, store, approved);
+    else console.log("Nothing was sent.");
+  } finally {
+    store.close();
+  }
+}
+
+async function commandApprove(ctx: Context, args: string[]): Promise<void> {
+  const { positionals: codes } = parseArgs({ args, allowPositionals: true, options: {} });
+  if (codes.length === 0) throw new Error("approve needs the code of a record, as shown by grapevine review");
+  if (!ctx.config.sync) throw noTarget(ctx);
+  const store = openStore(ctx);
+  try {
+    const waiting = await waitingForApproval(store, syncDir(ctx.home));
+    const approved = [...new Set(codes)].map((code) => {
+      const entry = waiting.find((candidate) => approvalCode(candidate) === code);
+      if (!entry) throw new Error(`No waiting record has code "${code}". It may have changed since, so run grapevine review again.`);
+      return entry;
+    });
+    await sendApproved(ctx, store, approved);
+  } finally {
+    store.close();
+  }
+}
+
+async function commandStatus(ctx: Context): Promise<void> {
   const { mode } = ctx.config.capture;
   console.log(
     mode === "always"
@@ -454,18 +607,31 @@ function commandStatus(ctx: Context): void {
       : "Capture: opt-in (only sessions where the user asks the agent to share them).",
   );
   console.log(summarizerStatus(ctx));
-  console.log(syncStatus(ctx));
+  console.log(await syncStatus(ctx));
 }
 
-function syncStatus(ctx: Context): string {
+async function recordsWaiting(ctx: Context): Promise<WaitingRecord[]> {
+  const dir = syncDir(ctx.home);
+  if (!queuedChanges(dir).some((change) => change.op === "put")) return [];
+  const store = openStore(ctx);
+  try {
+    return await waitingForApproval(store, dir);
+  } finally {
+    store.close();
+  }
+}
+
+async function syncStatus(ctx: Context): Promise<string> {
   if (!ctx.config.sync) return "Sync: off (records stay on this machine).";
   const dir = syncDir(ctx.home);
-  const waiting = queuedChanges(dir);
-  const failing = waiting.find((change) => change.error);
+  const queued = queuedChanges(dir);
+  const unapproved = (await recordsWaiting(ctx)).length;
+  const failing = queued.find((change) => change.error);
   const pulledAt = lastPulledAt(dir);
   return [
     `Sync: ${ctx.config.sync.target}.`,
-    `${waiting.length} change(s) waiting to be pushed${failing ? ` (last error: ${failing.error})` : ""}.`,
+    ...(unapproved ? [`${unapproved} record(s) waiting for your approval: ${ownCommand("review")}.`] : []),
+    `${queued.length - unapproved} change(s) waiting to be pushed${failing ? ` (last error: ${failing.error})` : ""}.`,
     pulledAt ? `Last pull ${relativeTime(pulledAt)}.` : "Nothing pulled yet.",
   ].join(" ");
 }
@@ -479,7 +645,8 @@ async function commandSync(ctx: Context, args: string[]): Promise<void> {
     const options = await syncOptions(ctx, store);
     if (both || values.push) {
       const sent = await push(options);
-      console.log(`Pushed ${sent.put}, removed ${sent.removed}${retried(sent.failed)}.`);
+      const waiting = sent.waiting ? `, ${sent.waiting} waiting for your approval (${ownCommand("review")})` : "";
+      console.log(`Pushed ${sent.put}, removed ${sent.removed}${retried(sent.failed)}${waiting}.`);
     }
     if (both || values.pull) {
       const got = await pull(options);
@@ -616,6 +783,9 @@ export async function main(argv: string[]): Promise<number> {
     case "export":
       commandExport(ctx, args);
       return 0;
+    case "preview":
+      await commandPreview(ctx, args);
+      return 0;
     case "search":
       await commandSearch(ctx, args);
       return 0;
@@ -626,7 +796,13 @@ export async function main(argv: string[]): Promise<number> {
       await commandSync(ctx, args);
       return 0;
     case "status":
-      commandStatus(ctx);
+      await commandStatus(ctx);
+      return 0;
+    case "review":
+      await commandReview(ctx, args);
+      return 0;
+    case "approve":
+      await commandApprove(ctx, args);
       return 0;
     case "key":
       await commandKey(ctx, args);
@@ -636,6 +812,10 @@ export async function main(argv: string[]): Promise<number> {
       await runStdioServer({
         store,
         summarizerStatus: () => summarizerStatus({ home, config: loadConfig(home) }),
+        shareNote: () =>
+          loadConfig(home).sync
+            ? `The summary stays on this machine until the user approves it. They run \`${ownCommand("review")}\` in a terminal, or you run it, show them each record in full, and run the approve command it prints only after they say yes to that record.`
+            : "",
         refresh: () => refreshFromTeam(ctx, store, LOOKUP_WAIT_MS),
       });
       return 0;

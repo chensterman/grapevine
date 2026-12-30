@@ -39,6 +39,7 @@ function gitRepo(): string {
   run("init", "-q", "-b", "main");
   run("config", "user.email", "dev@acme.com");
   run("config", "user.name", "Dev");
+  run("config", "commit.gpgsign", "false");
   run("remote", "add", "origin", "git@github.com:acme/app.git");
   writeFileSync(join(dir, "README.md"), "hi");
   run("add", ".");

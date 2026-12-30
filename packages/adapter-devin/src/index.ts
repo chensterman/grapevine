@@ -170,7 +170,7 @@ export function parseDevinSession(session: DevinSession, nodes: DevinNode[]): Tr
     endedAt: isoTime(chain.at(-1)?.created_at ?? session.last_activity_at),
     turns,
     touchedPaths: [...touched],
-    readPaths: [...read].filter((path) => !touched.has(path)),
+    readPaths: [...read],
     ranCommands,
     shareRequest,
   };

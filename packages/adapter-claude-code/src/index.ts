@@ -1,4 +1,8 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
+  listFolder,
+  newestFile,
   type ShareRequest,
   shareRequestFromToolCall,
   type Transcript,
@@ -131,10 +135,16 @@ export function parseClaudeTranscript(jsonl: string, fallbackSessionId = "unknow
     endedAt,
     turns,
     touchedPaths: [...touched],
-    readPaths: [...read].filter((path) => !touched.has(path)),
+    readPaths: [...read],
     ranCommands,
     shareRequest,
   };
+}
+
+/** Finds a session's file in whichever project folder it is in. */
+export function findTranscript(sessionId: string, env: Record<string, string | undefined> = process.env): string | undefined {
+  const projects = join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "projects");
+  return newestFile(listFolder(projects).map((project) => join(projects, project, `${sessionId}.jsonl`)));
 }
 
 export interface ClaudeHookInput {

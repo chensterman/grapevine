@@ -1,3 +1,5 @@
+import type { Transcript } from "./transcript.ts";
+
 interface RedactionRule {
   name: string;
   pattern: RegExp;
@@ -70,4 +72,12 @@ export function redact(text: string, extraPatterns: string[] = []): RedactionRes
     });
   }
   return { text: out, count };
+}
+
+/** The transcript as a summarizer may see it: text redacted, and `tool`, which holds unredacted detail, left out. */
+export function redactTranscript(transcript: Transcript, extraPatterns: string[] = []): Transcript {
+  return {
+    ...transcript,
+    turns: transcript.turns.map(({ tool: _unredacted, ...turn }) => ({ ...turn, text: redact(turn.text, extraPatterns).text })),
+  };
 }

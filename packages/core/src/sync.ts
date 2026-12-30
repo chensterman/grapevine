@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
@@ -105,6 +106,7 @@ export function syncDir(home: string): string {
 }
 
 const queueFile = (dir: string, id: string) => join(dir, "outbox", `${encodeURIComponent(id)}.json`);
+const approvalFile = (dir: string, id: string) => join(dir, "approved", `${encodeURIComponent(id)}.json`);
 const ownFile = (dir: string) => join(dir, "own.json");
 const seenFile = (dir: string) => join(dir, "seen.json");
 
@@ -128,6 +130,47 @@ const readSeen = (dir: string): Seen => ({ versions: {}, ...readJson<Partial<See
 function writeSeen(dir: string, seen: Seen): void {
   mkdirSync(dir, { recursive: true });
   writeJson(seenFile(dir), seen);
+}
+
+/** What the target would be sent. `transcriptRef` is a path on this machine, so it stays here. */
+function sharedRecord({ transcriptRef: _local, ...shared }: ContextRecord): SharedRecord {
+  return shared;
+}
+
+/**
+ * Identifies what a record says, so that a yes covers that and nothing written later. The capture time
+ * is left out: capturing a session again without anything new to say needs no new yes.
+ */
+export function recordVersion({ updatedAt: _time, ...record }: SharedRecord): string {
+  const entries = Object.entries(record)
+    .filter(([, value]) => value !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : 1));
+  return createHash("sha256").update(JSON.stringify(entries)).digest("hex");
+}
+
+const isApproved = (dir: string, record: SharedRecord) => readJson<string | null>(approvalFile(dir, record.id), null) === recordVersion(record);
+
+export interface WaitingRecord {
+  record: SharedRecord;
+  version: string;
+}
+
+/** The queued records the person has not approved as they are now, oldest first. A push leaves them alone. */
+export async function waitingForApproval(store: Store, dir: string): Promise<WaitingRecord[]> {
+  const waiting: WaitingRecord[] = [];
+  for (const change of queuedChanges(dir)) {
+    const stored = change.op === "put" ? await store.get(change.id) : null;
+    if (!stored) continue;
+    const record = sharedRecord(stored);
+    if (!isApproved(dir, record)) waiting.push({ record, version: recordVersion(record) });
+  }
+  return waiting;
+}
+
+/** Records the person's yes to sending this version. Call only for a version they were shown. */
+export function approveRecord(dir: string, { record, version }: WaitingRecord): void {
+  mkdirSync(join(dir, "approved"), { recursive: true });
+  writeJson(approvalFile(dir, record.id), version);
 }
 
 /** Ids of the records this machine pushed. The local copy of those is the one that counts. */
@@ -209,11 +252,16 @@ export interface PushResult {
   removed: number;
   /** Changes that stay queued for the next push. */
   failed: number;
+  /** Records that stay queued until the person approves them. */
+  waiting: number;
 }
 
-/** Sends the queued changes to the target. A change that fails stays queued and is tried again on the next push. */
+/**
+ * Sends the queued changes to the target. A record is sent only when the person approved it as it is now;
+ * removals need no approval. A change that fails stays queued and is tried again on the next push.
+ */
 export async function push({ target, store, dir, onWarning }: SyncOptions): Promise<PushResult> {
-  const result: PushResult = { put: 0, removed: 0, failed: 0 };
+  const result: PushResult = { put: 0, removed: 0, failed: 0, waiting: 0 };
   for (const change of queuedChanges(dir)) {
     const file = queueFile(dir, change.id);
     // A change queued for the same record while this one was being sent must stay queued.
@@ -222,7 +270,11 @@ export async function push({ target, store, dir, onWarning }: SyncOptions): Prom
       // A queued put whose record has since gone from the local store is handled as a remove.
       const record = change.op === "put" ? await store.get(change.id) : null;
       if (record) {
-        const { transcriptRef: _local, ...shared } = record;
+        const shared = sharedRecord(record);
+        if (!isApproved(dir, shared)) {
+          result.waiting += 1;
+          continue;
+        }
         await target.put(shared);
         setOwn(dir, change.id, true);
         result.put += 1;
@@ -233,6 +285,7 @@ export async function push({ target, store, dir, onWarning }: SyncOptions): Prom
         setOwn(dir, change.id, false);
         result.removed += 1;
       }
+      if (!record) rmSync(approvalFile(dir, change.id), { force: true });
       if (unchanged()) rmSync(file, { force: true });
     } catch (error) {
       result.failed += 1;

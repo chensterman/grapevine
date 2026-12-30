@@ -55,8 +55,12 @@ describe("parseDevinSession", () => {
     expect(transcript.ranCommands).toBe(true);
   });
 
-  test("collects read paths, including a subagent's, leaving out files that were also edited", () => {
-    expect(transcript.readPaths).toEqual(["/work/app/src/webhooks/queue.ts", "/work/app/src/jobs/worker.ts"]);
+  test("collects read paths, including a subagent's and files that were also edited", () => {
+    expect(transcript.readPaths).toEqual([
+      "/work/app/src/webhooks/retry.ts",
+      "/work/app/src/webhooks/queue.ts",
+      "/work/app/src/jobs/worker.ts",
+    ]);
   });
 
   test("includes tool calls and their results", () => {

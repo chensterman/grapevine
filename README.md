@@ -7,6 +7,7 @@ grapevine is path-indexed team memory for coding agents. When you ask your agent
 - **Opt-in, then hands-free.** Say "share this session" and agent hooks keep the record up to date from then on. Sessions you don't share are never summarized.
 - **Indexed by code.** Retrieval is driven by the paths you're about to edit, not by chat channels.
 - **Distilled, not transcripts.** Records are redacted summaries. Raw transcripts stay on the author's machine. When you want the whole chat, [`grapevine export`](#exporting-a-full-chat) writes a redacted copy to a local file.
+- **Nothing leaves without your yes.** A record goes to your team only after you approve what it says.
 - **Yours.** Local SQLite today; bring your own model for summaries, including local ones.
 
 > Status: early (v0.1). Works locally for one person with Claude Code, Cursor, and Codex. Devin CLI and Desktop support is experimental. A team shares records through a [sync target](#team-sharing) it plugs in; none ships with grapevine yet. See the [roadmap](#roadmap).
@@ -77,12 +78,14 @@ export const createSyncTarget: CreateSyncTarget = (options) => ({
 Point `sync.target` in the config at the module and grapevine does the rest:
 
 - Search and ranking stay on the local store, so a lookup works when the target is down.
-- A capture is written locally, queued, and pushed in the background. A push that fails stays queued and is sent with the next one.
+- A capture is written locally and queued. It is pushed only after you approve it: `grapevine review` shows each waiting record exactly as it would be sent and asks. Your yes covers that version. When a later capture changes the record, the new version stays on your machine until you approve it too.
+- An agent can run `grapevine review` for you, show you the records, and run `grapevine approve <code>` with the code of each one you say yes to. A code stops working when its record changes.
+- A push that fails stays queued and is sent with the next one.
 - Before a lookup, grapevine pulls records that are new or changed and deletes the ones the target dropped. It pulls at most every 5 minutes, and an agent's lookup waits 4 seconds at most.
-- `stop_sharing` removes the session's record from the target as well.
+- `stop_sharing` removes the session's record from the target as well, without asking.
 - Records you pushed are never overwritten by the target's copy, so a target may rewrite what it stores.
 
-`grapevine sync` pushes and pulls now, and `grapevine status` shows what is waiting. Records captured before the target was configured are not pushed.
+`grapevine sync` pushes approved records and pulls now, and `grapevine status` shows what is waiting for a push or for your approval. Records captured before the target was configured are not pushed.
 
 ### Exporting a full chat
 
@@ -90,13 +93,58 @@ A record is a summary. To keep or study the whole conversation, export it:
 
 ```sh
 grapevine export --transcript ~/.claude/projects/<project>/<session>.jsonl
-grapevine export --agent codex --transcript <file>
+grapevine export --agent codex --session <id>
 grapevine export --agent devin --session <id>
 ```
+
+`--session` finds the chat where the agent keeps it, for all four agents.
 
 This writes every message, tool call and tool output, untruncated, to `~/.grapevine/exports/` (or `--out <file>`), readable only by you. Secrets are redacted and images removed. The format is the same for every agent: JSON Lines, with a header on the first line and then one turn per line, each a `prompt`, `reply`, `tool_call` or `tool_output`. The header's `sessionKey` matches the session's records. Cursor chats include tool output only when Cursor's transcript has it.
 
 Export runs only when you call it and sends nothing. Redaction catches known secret formats, not everything private, so read a chat before you pass it on.
+
+### Previewing what you would share
+
+`grapevine preview` prepares a full chat for another tool to share, and shows you what is in it:
+
+```sh
+grapevine preview --agent claude-code --session <id> --summary summary.json
+```
+
+It prints the first prompt, the repos and changed files, how much was redacted, which files and pages the agent opened, and the summary. It writes two files to `~/.grapevine/exports/<agent>-<session>/` (or `--out <dir>`), a folder only you can open, and sends nothing:
+
+- `chat.jsonl`: the chat, as `grapevine export` writes it.
+- `manifest.json` (`grapevine.share/v1`): the same facts as the preview, plus the SHA-256 of `chat.jsonl`.
+
+`--json` prints `{dir, manifest, approval}`. `approval` is the SHA-256 of the bytes of `chat.jsonl` followed by those of `manifest.json`. A tool that sends the bundle should send those files only after you said yes to a preview with that value. It should not run `preview` again in between: a chat that is still going changes with every turn.
+
+Files and pages that shell commands printed are in the chat but may not be listed, so read the chat before you pass it on.
+
+### Summaries written by your agent
+
+The agent that did the work can write the summary itself, so no model key is needed. Pass its file to `preview` or `capture` with `--summary <file>`:
+
+```json
+{
+  "task": "Make webhook retries back off exponentially.",
+  "decisions": [
+    {
+      "text": "Capped exponential backoff with jitter, because a fixed 1s delay still overwhelmed the endpoint.",
+      "paths": ["src/webhooks/backoff.ts"],
+      "turns": [12]
+    }
+  ],
+  "deadEnds": [{ "text": "A fixed 1s delay between retries still overwhelmed the endpoint." }],
+  "openQuestions": [],
+  "pending": [],
+  "status": "done"
+}
+```
+
+- Only `task` is required (at most 300 characters). Each list holds at most 8 items of at most 400 characters. `status` is `in_progress`, `done`, `paused`, or `abandoned`.
+- `paths` are changed files the item is about. Others are left out.
+- `turns` are the turns that show the item. Turn 1 is the second line of `chat.jsonl`. As with a model's summary, an item whose turns don't mention it is dropped. An item without `turns` is checked against the whole chat, which catches less.
+- Anything else in the file is an error that shows the expected shape. The text is redacted like everything else.
 
 ## Quick start
 
@@ -147,8 +195,10 @@ grapevine search "redis cluster multi"           # full-text over tasks, decisio
 grapevine recent --all-repos                     # newest sessions everywhere
 grapevine capture --transcript ~/.claude/projects/<project>/<session>.jsonl   # share a past session
 grapevine export --transcript <file>             # write the full redacted chat to a local file
+grapevine preview --transcript <file>            # the same plus a manifest, and show what is in it
+grapevine review                                 # approve records before they go to the sync target
 grapevine status                                 # capture mode, summarizer, and sync target
-grapevine sync                                   # push queued records and pull teammates' records now
+grapevine sync                                   # push approved records and pull teammates' records now
 grapevine key set openai                         # save a key for grapevine only
 grapevine mcp                                    # MCP server on stdio
 ```
@@ -201,8 +251,8 @@ Results are ranked by path proximity (same file, then same directory, then nearb
 - Nothing is summarized unless you share the session (or set `capture.mode` to `always`).
 - With no grapevine key configured, nothing leaves your machine. With one, the redacted transcript of shared sessions is sent to that model. Use a local model if transcripts can't leave your machine.
 - Capture stores only the distilled record. `transcriptRef` is a local file path, never the transcript itself.
-- `grapevine export` writes a redacted copy of the full chat to a local file, only when you run it. grapevine never sends that file anywhere.
-- With a sync target configured, the distilled record of each shared session is sent to it, without `transcriptRef`. Transcripts are never sent.
+- `grapevine export` and `grapevine preview` write a redacted copy of the full chat to files only you can read, only when you run them. grapevine never sends those files anywhere.
+- With a sync target configured, the distilled record of a shared session is sent to it after you approve that version, without `transcriptRef`. Transcripts are never sent.
 
 ## Architecture
 
@@ -222,7 +272,7 @@ Adding an agent means writing an adapter that turns its transcript into the core
 ## Roadmap
 
 - **Sync targets:** ship two with grapevine: a git-backed one (records as files in a shared repo, no server) and a self-hostable server (`grapevine serve`, Postgres). Add a command that pushes records captured before a target was configured.
-- **Review before publish:** queue records locally so authors can edit or drop them before teammates see them.
+- **Edit before publish:** let authors change a record while they review it.
 - **More agents:** Grok Build and Orca adapters.
 - **Overlap detection:** warn when two people's active sessions touch the same paths.
 - **Evaluation:** a set of real transcripts paired with the facts a teammate needed, to measure summary quality.

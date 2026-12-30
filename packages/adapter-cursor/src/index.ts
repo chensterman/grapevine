@@ -1,4 +1,8 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
+  listFolder,
+  newestFile,
   type ShareRequest,
   shareRequestFromToolCall,
   type Transcript,
@@ -139,8 +143,19 @@ export function parseCursorTranscript(jsonl: string, sessionId = "unknown"): Tra
     }
   }
 
-  const readPaths = [...read].filter((path) => !touched.has(path));
+  const readPaths = [...read];
   return { sessionId, startedAt, endedAt, turns, touchedPaths: [...touched], readPaths, ranCommands, shareRequest };
+}
+
+/** Finds a chat's file in whichever project folder it is in. Older versions kept it without a folder of its own. */
+export function findTranscript(sessionId: string): string | undefined {
+  const projects = join(homedir(), ".cursor", "projects");
+  return newestFile(
+    listFolder(projects).flatMap((project) => {
+      const chats = join(projects, project, "agent-transcripts");
+      return [join(chats, sessionId, `${sessionId}.jsonl`), join(chats, `${sessionId}.jsonl`)];
+    }),
+  );
 }
 
 export interface CursorHookInput {

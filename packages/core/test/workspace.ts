@@ -15,6 +15,7 @@ export function multiRepoWorkspace(): string {
     git("init", "-q", "-b", "main");
     git("config", "user.email", "dev@acme.com");
     git("config", "user.name", "Dev");
+    git("config", "commit.gpgsign", "false");
     git("remote", "add", "origin", `git@github.com:acme/${name}.git`);
     writeFileSync(join(root, "README.md"), name);
     git("add", ".");
