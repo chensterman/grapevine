@@ -136,6 +136,33 @@ describe("buildShareBundle", () => {
     expect(new Set(approvals).size).toBe(3);
   });
 
+  test("keeps a huge manifest under 1 MB, cuts changed files last, and says what it left out", async () => {
+    const root = mkdtempSync(join(tmpdir(), "grapevine-bundle-"));
+    const git = { root, repo: "github.com/acme/app", author: "dev", changedPaths: [] };
+    const paths = (kind: string, length: number) => Array.from({ length }, (_, index) => join(root, kind, "x".repeat(200), "x".repeat(200), `${index}.ts`));
+    const build = async (changed: number, read: number) => {
+      const turns = [...session().turns, call("WebFetch", { url: `https://example.com/${"y".repeat(1_500_000)}` }), call("WebFetch", { url: "https://example.com/docs" })];
+      const transcript = session({ turns, touchedPaths: paths("changed", changed), readPaths: paths("read", read) });
+      const bundle = await buildShareBundle({ agent: "test", git, transcript });
+      expect(Buffer.byteLength(bundle.manifestText)).toBeLessThanOrEqual(1_000_000);
+      expect(Buffer.byteLength(bundle.manifestText)).toBeGreaterThan(900_000);
+      return { ...bundle.manifest, text: formatSharePreview(bundle.manifest, { dir: "/out", approval: bundle.approval }) };
+    };
+
+    const reader = await build(300, 3000);
+    expect(reader.repos[0]?.paths).toHaveLength(300);
+    expect(reader.inventory.files.length + reader.omitted!.files!).toBe(3000);
+    expect(reader.repos[0]!.readPaths.length + reader.omitted!.readPaths!).toBe(3000);
+    expect(reader.inventory.pages).toEqual(["https://example.com/docs"]);
+    expect(reader.omitted).not.toHaveProperty("paths");
+    expect(reader.text).toContain(`${reader.omitted!.files} files the agent opened, 1 pages the agent opened`);
+
+    const writer = await build(3000, 10);
+    expect(writer.repos[0]!.paths.length + writer.omitted!.paths!).toBe(3000);
+    expect(writer.text).toContain(`${writer.omitted!.paths} changed files`);
+    expect(writer.text).toContain("can't be found by the changed files");
+  });
+
   test("uses an earlier record to place files whose checkout is gone", async () => {
     const dir = multiRepoWorkspace();
     const prior: ContextRecord = {

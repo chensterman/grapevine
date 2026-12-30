@@ -114,7 +114,7 @@ grapevine preview --agent claude-code --session <id> --summary summary.json
 It prints the first prompt, the repos and changed files, how much was redacted, which files and pages the agent opened, and the summary. It writes two files to `~/.grapevine/exports/<agent>-<session>/` (or `--out <dir>`), a folder only you can open, and sends nothing:
 
 - `chat.jsonl`: the chat, as `grapevine export` writes it.
-- `manifest.json` (`grapevine.share/v1`): the same facts as the preview, plus the SHA-256 of `chat.jsonl`.
+- `manifest.json` (`grapevine.share/v1`): the same facts as the preview, plus the SHA-256 of `chat.jsonl`. It stays under 1 MB: in a very long session its lists are shortened, changed files last, and the preview and `omitted` say how many entries were left out.
 
 `--json` prints `{dir, manifest, approval}`. `approval` is the SHA-256 of the bytes of `chat.jsonl` followed by those of `manifest.json`. A tool that sends the bundle should send those files only after you said yes to a preview with that value. It should not run `preview` again in between: a chat that is still going changes with every turn.
 

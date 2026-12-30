@@ -15,6 +15,8 @@ import type { ContextRecord, RecordItem, RecordStatus } from "./types.ts";
 export const SHARE_SCHEMA = "grapevine.share/v1";
 
 const FIRST_PROMPT_CHARS = 300;
+/** Under 1 MiB, with room for the few fields a tool may add before it sends the manifest. */
+const MAX_MANIFEST_BYTES = 1_000_000;
 const CHAT_FILE = "chat.jsonl";
 const MANIFEST_FILE = "manifest.json";
 
@@ -50,6 +52,9 @@ export interface Inventory {
   tools: { name: string; calls: number }[];
 }
 
+/** How many entries were left out of each list to keep the manifest small. `paths` are changed files. */
+export type Omitted = Partial<Record<"paths" | "readPaths" | "files" | "pages" | "tools", number>>;
+
 /** Describes `chat.jsonl` in the same folder. Everything in it is redacted. */
 export interface ShareManifest extends Omit<Chat, "schema" | "turns"> {
   schema: typeof SHARE_SCHEMA;
@@ -60,6 +65,8 @@ export interface ShareManifest extends Omit<Chat, "schema" | "turns"> {
   inventory: Inventory;
   /** SHA-256 of the bytes of `chat.jsonl`. */
   chatSha256: string;
+  /** Present only when something was left out. */
+  omitted?: Omitted;
 }
 
 export interface ShareBundle {
@@ -129,6 +136,61 @@ function takeInventory(transcript: Transcript, files: SessionFiles, clean: (text
   };
 }
 
+const formatManifest = (manifest: ShareManifest) => `${JSON.stringify(manifest, null, 2)}\n`;
+
+/** Keeps at most `pathBytes` of changed files per repo and `otherBytes` of every other list, and counts the rest. */
+function limitLists(manifest: ShareManifest, otherBytes: number, pathBytes: number): ShareManifest {
+  const omitted: Omitted = {};
+  const keep = <T>(name: keyof Omitted, entries: T[], bytes: number): T[] => {
+    let room = bytes;
+    const kept = entries.filter((entry) => {
+      const size = Buffer.byteLength(JSON.stringify(entry));
+      if (size > room) return false;
+      room -= size;
+      return true;
+    });
+    if (kept.length < entries.length) omitted[name] = (omitted[name] ?? 0) + entries.length - kept.length;
+    return kept;
+  };
+  const { files, pages, tools } = manifest.inventory;
+  return {
+    ...manifest,
+    repos: manifest.repos.map((repo) => ({
+      ...repo,
+      paths: keep("paths", repo.paths, pathBytes),
+      readPaths: keep("readPaths", repo.readPaths, otherBytes),
+    })),
+    inventory: {
+      files: keep("files", files, otherBytes),
+      pages: keep("pages", pages, otherBytes),
+      tools: keep("tools", tools, otherBytes),
+    },
+    omitted,
+  };
+}
+
+/** Shortens the lists of a manifest that is too large. Changed files are cut only when nothing else is left to cut. */
+function fitManifest(manifest: ShareManifest): ShareManifest {
+  const fits = (candidate: ShareManifest) => Buffer.byteLength(formatManifest(candidate)) <= MAX_MANIFEST_BYTES;
+  if (fits(manifest)) return manifest;
+  const cuts = [
+    (bytes: number) => limitLists(manifest, bytes, Number.POSITIVE_INFINITY),
+    (bytes: number) => limitLists(manifest, 0, bytes),
+  ];
+  for (const cut of cuts) {
+    if (!fits(cut(0))) continue;
+    let low = 0;
+    let high = MAX_MANIFEST_BYTES;
+    while (high - low > 1000) {
+      const middle = Math.floor((low + high) / 2);
+      if (fits(cut(middle))) low = middle;
+      else high = middle;
+    }
+    return cut(low);
+  }
+  throw new Error("This session touches too many repos to describe in one manifest.");
+}
+
 /**
  * Builds what a person would share of one session: the full redacted chat and a manifest that describes
  * it. The result depends only on the session, its files, and the summary, so the same input gives the
@@ -141,7 +203,7 @@ export async function buildShareBundle(options: ShareBundleOptions): Promise<Sha
   const { turns, ...header } = exported;
   const chat = formatChat(exported);
 
-  const files = attributeFiles({ transcript: raw, cwd: options.cwd, existing: options.existing, git: options.git, detectPr: false });
+  const files = attributeFiles({ transcript: raw, cwd: options.cwd, existing: options.existing, git: options.git, detectPr: false, maxPaths: Number.POSITIVE_INFINITY });
   const shownPaths = [...files.owners.keys()];
   const transcript = redactTranscript(raw, redactPatterns);
   const summarizer = options.summary ? agentSummarizer(options.summary) : heuristicSummarizer();
@@ -156,7 +218,7 @@ export async function buildShareBundle(options: ShareBundleOptions): Promise<Sha
       paths: sorted(item.paths.flatMap((path) => files.owners.get(path)?.path ?? []).map(clean)),
     }));
 
-  const manifest: ShareManifest = {
+  const manifest = fitManifest({
     ...header,
     schema: SHARE_SCHEMA,
     repos: files.groups.map((group) => {
@@ -180,8 +242,8 @@ export async function buildShareBundle(options: ShareBundleOptions): Promise<Sha
     firstPrompt: truncate((turns.find((turn) => turn.kind === "prompt")?.text ?? "").replace(/\s+/g, " ").trim(), FIRST_PROMPT_CHARS),
     inventory: takeInventory(raw, files, clean),
     chatSha256: sha256(chat),
-  };
-  const manifestText = `${JSON.stringify(manifest, null, 2)}\n`;
+  });
+  const manifestText = formatManifest(manifest);
   return { chat, manifest, manifestText, approval: sha256(chat, manifestText) };
 }
 

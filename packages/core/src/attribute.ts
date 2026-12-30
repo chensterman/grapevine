@@ -13,6 +13,8 @@ export interface AttributeOptions {
   /** What earlier captures recorded for the session. */
   existing?: ContextRecord[];
   detectPr?: boolean;
+  /** How many changed files, and how many read ones, to keep per repo. The rest are dropped. */
+  maxPaths?: number;
   /** Overrides git inspection and treats every file as part of this one repo, mainly for tests. */
   git?: GitInfo;
 }
@@ -85,7 +87,7 @@ export function sessionStart(transcript: Transcript, existing: ContextRecord[]):
 
 /** Works out which files a session changed and read, and which repo each belongs to, from its tool calls and git. */
 export function attributeFiles(options: AttributeOptions): SessionFiles {
-  const { transcript: raw, existing = [] } = options;
+  const { transcript: raw, existing = [], maxPaths = MAX_PATHS } = options;
   const cwd = options.cwd ?? raw.cwd ?? process.cwd();
   const gitOptions = { detectPr: options.detectPr ?? true };
   const home = options.git ?? readGitInfo(cwd, gitOptions);
@@ -124,7 +126,7 @@ export function attributeFiles(options: AttributeOptions): SessionFiles {
   const add = ({ root, repo, path }: LocatedPath) => {
     const group = groups.get(repo) ?? { repo, paths: new Map(), read: new Map() };
     groups.set(repo, group);
-    if (!group.paths.has(path) && group.paths.size < MAX_PATHS) group.paths.set(path, root);
+    if (!group.paths.has(path) && group.paths.size < maxPaths) group.paths.set(path, root);
   };
   for (const path of raw.touchedPaths) {
     const located = locate(path);
@@ -161,7 +163,7 @@ export function attributeFiles(options: AttributeOptions): SessionFiles {
     if (!located) continue;
     const inRepo = reads.get(located.repo) ?? new Map<string, string>();
     reads.set(located.repo, inRepo);
-    if (inRepo.size < MAX_PATHS) inRepo.set(located.path, located.root);
+    if (inRepo.size < maxPaths) inRepo.set(located.path, located.root);
   }
   if (groups.size === 0) {
     const mostRead = [...reads].sort((a, b) => b[1].size - a[1].size)[0]?.[0];

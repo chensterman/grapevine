@@ -1,4 +1,4 @@
-import type { ShareManifest } from "./bundle.ts";
+import type { Omitted, ShareManifest } from "./bundle.ts";
 import type { ScoredRecord } from "./store.ts";
 import type { SharedRecord } from "./sync.ts";
 import type { ContextRecord, RecordItem } from "./types.ts";
@@ -94,6 +94,23 @@ function summaryLines(summary: Pick<SharedRecord, "decisions" | "deadEnds" | "op
   ];
 }
 
+const OMITTED_NAMES: Record<keyof Omitted, string> = {
+  paths: "changed files",
+  readPaths: "files read in the repos",
+  files: "files the agent opened",
+  pages: "pages the agent opened",
+  tools: "tools it used",
+};
+
+function omittedLines(omitted: Omitted = {}): string[] {
+  const names = (Object.keys(OMITTED_NAMES) as (keyof Omitted)[]).filter((name) => omitted[name]);
+  if (names.length === 0) return [];
+  return [
+    `Too long to list in full. Left out below and in the manifest, but still in the chat: ${names.map((name) => `${omitted[name]} ${OMITTED_NAMES[name]}`).join(", ")}.`,
+    ...(omitted.paths ? ["This chat can't be found by the changed files that were left out."] : []),
+  ];
+}
+
 /** What a person reads before they agree to share the bundle in `dir`. */
 export function formatSharePreview(manifest: ShareManifest, options: { dir: string; approval: string; ranCommands?: boolean }): string {
   const { counts, inventory, summary } = manifest;
@@ -103,6 +120,7 @@ export function formatSharePreview(manifest: ShareManifest, options: { dir: stri
     `Session: ${printable(manifest.sessionKey)}${manifest.startedAt ? `, started ${manifest.startedAt}` : ""}`,
     `Chat: ${counts.prompt} prompt(s), ${counts.reply} repl${counts.reply === 1 ? "y" : "ies"}, ${counts.tool_call} tool call(s), ${counts.tool_output} tool output(s)`,
     `Secrets redacted: ${manifest.redactions}. Redaction catches known secret formats, not everything private.`,
+    ...omittedLines(manifest.omitted),
     "",
     ...manifest.repos.flatMap((repo) => [
       `Repo: ${printable(repo.repo)}${repo.branch ? `, branch ${printable(repo.branch)}` : ""}`,
